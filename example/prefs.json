@@ -1,0 +1,71 @@
+{
+ "pay_floor": 150000,
+ "to_apply_min_score": 50,
+ "show_no_pay": true,
+ "hide_senior": true,
+ "scrape_hours": null,
+ "new_window_hours": 48,
+ "titles": {
+  "include": "\\b(software|backend|back-end|back end|infrastructure|infra|platform|reliability|sre|distributed|systems|cloud|devops|production|full[- ]?stack|security|forward deployed)\\b.*\\b(engineer|developer)\\b|\\bproduct engineer\\b|\\bsde\\b|\\bswe\\b",
+  "exclude": "front[- ]?end|\\bios\\b|android|mobile|manager|director|intern|new grad|university|apprentice|research scientist|\\bhead of\\b|\\bvp\\b|recruit|sales|solutions|support engineer|customer|field engineer|hardware security|physical security|fellow",
+  "senior": "\\b(senior|sr\\.?|staff|principal|lead|distinguished|architect)\\b"
+ },
+ "roles": [
+  {
+   "label": "backend/infra",
+   "points": 30,
+   "pattern": "backend|back-end|back end|infrastructure|\\binfra\\b|platform|reliability|\\bsre\\b|distributed|cloud|devops|production|systems"
+  },
+  {
+   "label": "security",
+   "points": 27,
+   "pattern": "security"
+  },
+  {
+   "label": "full-stack/product",
+   "points": 25,
+   "pattern": "full[- ]?stack|product engineer"
+  },
+  {
+   "label": "forward deployed",
+   "points": 20,
+   "pattern": "forward deployed"
+  },
+  {
+   "label": "software",
+   "points": 25,
+   "pattern": "software|\\bsde\\b|\\bswe\\b"
+  }
+ ],
+ "regions": [
+  {
+   "label": "New York area",
+   "points": 25,
+   "cities": [
+    "new york",
+    "\\bnyc\\b",
+    "brooklyn",
+    "jersey city",
+    "hoboken"
+   ]
+  },
+  {
+   "label": "Austin area",
+   "points": 20,
+   "cities": [
+    "austin",
+    "round rock"
+   ]
+  }
+ ],
+ "remote_points": 15,
+ "strengths": {
+  "Kubernetes": "kubernetes|\\bk8s\\b",
+  "Java": "\\bjava\\b",
+  "CI/CD": "ci/cd|continuous (integration|delivery|deployment)"
+ },
+ "gaps": {
+  "Python": "\\bpython\\b",
+  "Terraform": "terraform"
+ }
+}

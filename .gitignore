@@ -1,0 +1,19 @@
+__pycache__/
+*.pyc
+ops/logs/
+
+# Personal data belongs in ~/job-hunt-data (or $JOBHUNT_DATA), never here. tools/check_private.py enforces this.
+*.db
+*.db-wal
+*.db-shm
+/applications.csv
+/watchlist.csv
+/watchlist.md
+/prefs.json
+/pipeline.md
+/skill-gaps.md
+/notes.md
+/private_terms.txt
+/data/
+messages.json
+.env

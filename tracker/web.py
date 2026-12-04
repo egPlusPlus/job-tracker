@@ -1,0 +1,299 @@
+"""The local job page. Python standard library only; listens on 127.0.0.1 so nothing outside this Mac can reach it.
+
+Usage: python3 -m tracker.web      then open http://127.0.0.1:8777
+"""
+import datetime as dt
+import html
+import json
+import re
+import sys
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs, urlparse
+
+from . import config, db
+from .filters import LOC_OK, REGIONS, region
+
+TABS = [
+    ("next", "Next steps"), ("apply", "To apply"), ("new", "New"), ("applied", "Applied"),
+    ("done", "Rejected & closed"), ("skipped", "Skipped"), ("all", "All open"),
+]
+COLS = "id, ats, company, tier, title, location, url, posted_at, first_seen_at, pay_min, pay_max, deadline, senior, score, reasons, gaps, " \
+       "is_open, closed_at, status, status_at, next_action, next_deadline, gmail_thread, notes"
+
+
+def tab_query(tab):
+    """(where clause, params, order) for each tab. Kept in one place so tests and page agree."""
+    c = config
+    if tab == "next":
+        return ("status IN ('next_step','interviewing','offer')", [],
+                "CASE WHEN next_deadline IS NULL THEN 1 ELSE 0 END, next_deadline, status_at DESC")
+    if tab == "apply":
+        w = "is_open=1 AND ats!='tracked' AND status IN ('new','shortlisted') AND score>=?"
+        p = [c.TO_APPLY_MIN_SCORE]
+        if c.HIDE_SENIOR:
+            w += " AND senior=0"
+        w += " AND (pay_max IS NULL OR pay_max>=?)"
+        p.append(c.PAY_FLOOR)
+        if not c.SHOW_NO_PAY:
+            w += " AND pay_max IS NOT NULL"
+        return w, p, "posted_at IS NULL, posted_at DESC, score DESC"  # newest posting first
+    if tab == "new":
+        since = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(hours=c.NEW_WINDOW_HOURS)).isoformat(timespec="seconds")
+        return "is_open=1 AND baseline=0 AND ats!='tracked' AND first_seen_at>=? AND status='new'", [since], "first_seen_at DESC, score DESC"
+    if tab == "applied":
+        return "status IN ('applied','next_step','interviewing','offer')", [], "status_at DESC"
+    if tab == "done":
+        return "status IN ('rejected','closed')", [], "status_at DESC"
+    if tab == "skipped":
+        return "status='skipped'", [], "status_at DESC"
+    return "is_open=1 AND ats!='tracked' AND status IN ('new','shortlisted')", [], "score DESC, posted_at DESC"
+
+
+def fetch(conn, tab, limit=1500):
+    w, p, order = tab_query(tab)
+    return [db.row_dict(r) for r in conn.execute(f"SELECT {COLS} FROM jobs WHERE {w} ORDER BY {order} LIMIT {int(limit)}", p)]
+
+
+def counts(conn):
+    out = {}
+    for key, _ in TABS:
+        w, p, _ = tab_query(key)
+        out[key] = conn.execute(f"SELECT COUNT(*) FROM jobs WHERE {w}", p).fetchone()[0]
+    return out
+
+
+# --- rendering -------------------------------------------------------------------------------
+
+e = html.escape
+
+
+def ago(iso):
+    if not iso:
+        return ""
+    try:
+        t = dt.datetime.fromisoformat(iso.replace("Z", "+00:00"))
+    except ValueError:
+        return iso[:10]
+    if t.tzinfo is None:
+        t = t.replace(tzinfo=dt.timezone.utc)
+    s = (dt.datetime.now(dt.timezone.utc) - t).total_seconds()
+    if s < 3600:
+        return f"{max(1, int(s // 60))}m ago"
+    if s < 86400:
+        return f"{int(s // 3600)}h ago"
+    return f"{int(s // 86400)}d ago"
+
+
+def due(d):
+    if not d:
+        return ""
+    days = (dt.date.fromisoformat(d[:10]) - dt.date.today()).days
+    cls = "overdue" if days < 0 else "soon" if days <= 2 else ""
+    label = f"{-days}d overdue" if days < 0 else "due today" if days == 0 else f"due in {days}d"
+    return f'<span class="due {cls}" title="{e(d)}">{label} · {dt.date.fromisoformat(d[:10]):%b %-d}</span>'
+
+
+def pay(j):
+    lo, hi = j["pay_min"], j["pay_max"]
+    if hi is None:
+        return '<span class="muted">no pay listed</span>'
+    cls = "low" if hi < config.PAY_FLOOR else ""
+    return f'<span class="pay {cls}">${(lo or hi) // 1000}k–${hi // 1000}k</span>'
+
+
+def short_loc(loc):
+    parts = [p.strip() for p in re.split(r"[;|]", loc or "") if p.strip()]
+    keep = [p for p in parts if LOC_OK.search(p)]
+    keep = keep or parts
+    more = len(parts) - len(keep)
+    return e(", ".join(keep[:3])) + (f' <span class="muted">+{more}</span>' if more > 0 else "")
+
+
+def region_of(loc):
+    return region(loc)[0]
+
+
+REGION_OPTIONS = "".join(f'<option value="{e(label)}">{e(label)}</option>' for label, _, _ in REGIONS)
+
+STATUS_LABEL = {"new": "New", "shortlisted": "Shortlisted", "applied": "Applied", "next_step": "Next step", "interviewing": "Interviewing",
+                "offer": "Offer", "rejected": "Rejected", "closed": "Closed", "skipped": "Skipped"}
+
+
+def row(j, tab, rejected=None):
+    gmail = f'<a href="https://mail.google.com/mail/u/0/#all/{e(j["gmail_thread"])}" target="_blank" rel="noopener">email</a>' if j["gmail_thread"] else ""
+    title = f'<a href="{e(j["url"])}" target="_blank" rel="noopener">{e(j["title"])}</a>' if j["url"] else e(j["title"])
+    chips = "".join(f'<span class="chip{" gap" if r.startswith("asks for") or r.startswith("below") else ""}">{e(r)}</span>'
+                    for r in j["reasons"])
+    closed = '<span class="chip gap">posting closed</span>' if not j["is_open"] and j["ats"] != "tracked" else ""
+    when = (rejected or {}).get(j["company"].lower())
+    if when and j["status"] in ("new", "shortlisted"):
+        closed += f'<span class="chip gap" title="another application here was rejected">rejected you {dt.date.fromisoformat(when[:10]):%b %-d}</span>'
+    nxt = ""
+    if j["next_action"] and j["status"] in ("next_step", "interviewing", "offer", "shortlisted"):
+        nxt = f'<div class="next">{e(j["next_action"])} {due(j["next_deadline"])}</div>'
+    apply_deadline = due(j["deadline"]) if j["deadline"] and tab in ("apply", "new", "all") else ""
+    options = "".join(f'<option value="{k}"{" selected" if k == j["status"] else ""}>{v}</option>' for k, v in STATUS_LABEL.items())
+    quick = ""
+    if j["status"] in ("new", "shortlisted"):
+        quick = (('' if j["status"] == "shortlisted" else f'<button data-id="{j["id"]}" data-s="shortlisted">Shortlist</button>')
+                 + f'<button data-id="{j["id"]}" data-s="applied">Applied</button><button data-id="{j["id"]}" data-s="skipped" class="ghost">Skip</button>')
+    score = f'<div class="score s{min(9, j["score"] // 10)}" title="fit score">{j["score"]}</div>' if j["ats"] != "tracked" else '<div class="score tracked" title="from your applications">·</div>'
+    search = e(f'{j["company"]} {j["title"]} {j["location"] or ""}'.lower())
+    return f'''<article class="job" data-q="{search}" data-region="{e(region_of(j["location"] or ""))}">
+  {score}
+  <div class="main">
+    <div class="top"><span class="company">{e(j["company"])}</span><span class="muted">{e(j["tier"] or "")}</span><span class="status st-{j["status"]}">{STATUS_LABEL[j["status"]]}</span>{closed}</div>
+    <div class="title">{title}</div>
+    {nxt}
+    <div class="meta"><span>{short_loc(j["location"])}</span>{pay(j) if j["ats"] != "tracked" else ""}<span class="muted">{"posted " + ago(j["posted_at"]) if j["posted_at"] else "since " + ago(j["status_at"])}</span>{apply_deadline}{gmail}</div>
+    <div class="chips">{chips}</div>
+    {f'<div class="notes">{e(j["notes"])}</div>' if j["notes"] else ""}
+  </div>
+  <div class="actions">{quick}<select data-id="{j["id"]}" aria-label="status">{options}</select></div>
+</article>'''
+
+
+CSS = """
+:root{--bg:#f7f7f5;--card:#fff;--ink:#1d1d1f;--muted:#6e6e73;--line:#e5e5e2;--accent:#2457d6;--good:#1f8a4c;--warn:#b45309;--bad:#c0362c;--chip:#f0f0ed}
+@media (prefers-color-scheme:dark){:root{--bg:#141416;--card:#1c1c1f;--ink:#ececef;--muted:#9a9aa1;--line:#2c2c31;--accent:#7aa2ff;--good:#4cc485;--warn:#f0a43a;--bad:#ff6b5e;--chip:#26262b}}
+*{box-sizing:border-box}body{margin:0;font:14px/1.45 -apple-system,BlinkMacSystemFont,"SF Pro Text",system-ui,sans-serif;background:var(--bg);color:var(--ink)}
+header{position:sticky;top:0;z-index:2;background:color-mix(in srgb,var(--bg) 88%,transparent);backdrop-filter:blur(12px);border-bottom:1px solid var(--line);padding:14px 24px 0}
+h1{font-size:17px;margin:0 0 2px;font-weight:650}.health{font-size:12px;color:var(--muted)}.health .warn{color:var(--warn);font-weight:600}
+nav{display:flex;gap:2px;margin-top:10px;overflow-x:auto}nav a{padding:8px 12px;color:var(--muted);text-decoration:none;border-bottom:2px solid transparent;white-space:nowrap}
+nav a.on{color:var(--ink);border-color:var(--accent);font-weight:600}nav .n{display:inline-block;min-width:20px;margin-left:5px;padding:0 6px;border-radius:9px;background:var(--chip);font-size:11px;text-align:center}
+nav a.hot .n{background:var(--accent);color:#fff}
+.tools{display:flex;gap:8px;padding:12px 24px;max-width:1100px}.tools input,.tools select{font:inherit;padding:7px 10px;border:1px solid var(--line);border-radius:8px;background:var(--card);color:var(--ink)}.tools input{flex:1}
+main{padding:0 24px 60px;max-width:1100px}.empty{color:var(--muted);padding:40px 0}
+.job{display:grid;grid-template-columns:44px 1fr auto;gap:14px;background:var(--card);border:1px solid var(--line);border-radius:12px;padding:14px 16px;margin-bottom:10px}
+.score{width:44px;height:44px;border-radius:10px;display:grid;place-items:center;font-weight:700;font-variant-numeric:tabular-nums;background:var(--chip)}
+.s8,.s9{background:color-mix(in srgb,var(--good) 22%,var(--card));color:var(--good)}.s6,.s7{background:color-mix(in srgb,var(--accent) 16%,var(--card));color:var(--accent)}.tracked{color:var(--muted)}
+.top{display:flex;gap:8px;align-items:center;flex-wrap:wrap;font-size:12px}.company{font-weight:650;font-size:13px}.muted{color:var(--muted)}
+.title{font-size:15px;font-weight:600;margin:2px 0 4px}.title a{color:var(--ink);text-decoration:none}.title a:hover{color:var(--accent);text-decoration:underline}
+.meta{display:flex;gap:14px;flex-wrap:wrap;color:var(--ink);font-size:13px}.meta a{color:var(--accent)}.pay{font-variant-numeric:tabular-nums}.pay.low{color:var(--bad)}
+.chips{display:flex;gap:5px;flex-wrap:wrap;margin-top:7px}.chip{font-size:11.5px;padding:2px 8px;border-radius:20px;background:var(--chip);color:var(--muted)}.chip.gap{color:var(--warn)}
+.status{font-size:11px;padding:1px 7px;border-radius:5px;background:var(--chip)}.st-next_step,.st-interviewing,.st-offer{background:var(--accent);color:#fff}.st-rejected{color:var(--bad)}.st-shortlisted{color:var(--accent)}
+.next{margin:4px 0 6px;font-weight:600}.due{font-size:12px;font-weight:600;color:var(--muted);margin-left:6px}.due.soon{color:var(--warn)}.due.overdue{color:var(--bad)}
+.notes{font-size:12px;color:var(--muted);margin-top:6px}
+.actions{display:flex;flex-direction:column;gap:6px;align-items:stretch;min-width:118px}
+button,.actions select{font:inherit;font-size:12.5px;padding:6px 10px;border-radius:8px;border:1px solid var(--line);background:var(--card);color:var(--ink);cursor:pointer}
+button:hover{border-color:var(--accent)}button:active{transform:translateY(1px)}button.ghost{color:var(--muted)}
+.job.leaving{opacity:.35;transition:opacity .2s}
+@media (max-width:700px){.job{grid-template-columns:36px 1fr}.actions{grid-column:1/-1;flex-direction:row;flex-wrap:wrap}.score{width:36px;height:36px}}
+"""
+
+JS = """
+const q=document.getElementById('q'),rg=document.getElementById('region');
+function filt(){const t=q.value.toLowerCase().trim(),r=rg.value;let n=0;document.querySelectorAll('.job').forEach(a=>{const ok=(!t||a.dataset.q.includes(t))&&(!r||a.dataset.region===r);a.style.display=ok?'':'none';n+=ok});document.getElementById('shown').textContent=n}
+q.addEventListener('input',filt);rg.addEventListener('change',filt);
+async function setStatus(id,s,el){const card=el.closest('.job');card.classList.add('leaving');
+ const r=await fetch('/api/status',{method:'POST',headers:{'Content-Type':'application/json','X-Tracker':'1'},body:JSON.stringify({id:+id,status:s})});
+ if(r.ok){setTimeout(()=>location.reload(),150)}else{card.classList.remove('leaving');alert('Could not save: '+await r.text())}}
+document.addEventListener('click',ev=>{const b=ev.target.closest('button[data-s]');if(b)setStatus(b.dataset.id,b.dataset.s,b)});
+document.addEventListener('change',ev=>{const s=ev.target.closest('select[data-id]');if(s)setStatus(s.dataset.id,s.value,s)});
+"""
+
+EMPTY = {"next": "Nothing waiting on you. Interview invites, assessments and questionnaires found in Gmail show up here, soonest deadline first.",
+         "apply": "No open jobs above the fit-score bar right now.", "new": "No new postings in the last two days.",
+         "applied": "No applications yet.", "done": "Nothing here.", "skipped": "Nothing skipped.", "all": "No open jobs."}
+
+
+def health(conn):
+    s = conn.execute("SELECT * FROM runs WHERE kind='scrape' AND finished_at IS NOT NULL ORDER BY id DESC LIMIT 1").fetchone()
+    m = conn.execute("SELECT * FROM runs WHERE kind='email' ORDER BY id DESC LIMIT 1").fetchone()
+    parts = []
+    if s:
+        stale = (dt.datetime.now(dt.timezone.utc) - dt.datetime.fromisoformat(s["finished_at"])).total_seconds() > 2.5 * 3600
+        txt = f"Boards checked {ago(s['finished_at'])} ({s['ok']} read, {s['new_jobs']} new, {s['closed_jobs']} closed"
+        txt += f", {s['failed']} failed)" if s["failed"] else ")"
+        parts.append(f'<span class="warn">{txt} — hourly run may be stopped</span>' if stale else e(txt))
+    else:
+        parts.append('<span class="warn">Boards not checked yet</span>')
+    parts.append(e(f"Gmail synced {ago(m['finished_at'])}") if m else '<span class="warn">Gmail not synced yet</span>')
+    return " · ".join(parts)
+
+
+def page(conn, tab):
+    jobs = fetch(conn, tab)
+    n = counts(conn)
+    nav = "".join(f'<a href="/?tab={k}" class="{"on" if k == tab else ""} {"hot" if k == "next" and n[k] else ""}">{v}<span class="n">{n[k]}</span></a>' for k, v in TABS)
+    rejected = {r[0].lower(): r[1] for r in conn.execute("SELECT company, MAX(status_at) FROM jobs WHERE status='rejected' GROUP BY company")}
+    body = "\n".join(row(j, tab, rejected) for j in jobs) or f'<p class="empty">{EMPTY[tab]}</p>'
+    return f"""<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Job tracker</title><style>{CSS}</style></head><body>
+<header><h1>Job tracker</h1><div class="health">{health(conn)}</div><nav>{nav}</nav></header>
+<div class="tools"><input id="q" type="search" placeholder="Filter by company, title or city" autocomplete="off">
+<select id="region"><option value="">Any location</option>{REGION_OPTIONS}<option value="remote">Remote only</option></select>
+<span class="muted" style="align-self:center"><span id="shown">{len(jobs)}</span> shown</span></div>
+<main>{body}</main><script>{JS}</script></body></html>"""
+
+
+class Handler(BaseHTTPRequestHandler):
+    db_path = None
+
+    def log_message(self, *a):
+        pass
+
+    def _host_ok(self):
+        # Refuse DNS-rebinding tricks: only answer requests addressed to this machine.
+        host = (self.headers.get("Host") or "").split(":")[0]
+        return host in ("127.0.0.1", "localhost")
+
+    def _send(self, code, body, ctype="text/html; charset=utf-8"):
+        data = body.encode() if isinstance(body, str) else body
+        self.send_response(code)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(data)
+
+    def do_GET(self):
+        if not self._host_ok():
+            return self._send(403, "forbidden")
+        u = urlparse(self.path)
+        tab = parse_qs(u.query).get("tab", ["next"])[0]
+        tab = tab if tab in dict(TABS) else "next"
+        conn = db.connect(self.db_path)
+        try:
+            if u.path == "/":
+                return self._send(200, page(conn, tab))
+            if u.path == "/api/jobs":
+                return self._send(200, json.dumps({"tab": tab, "jobs": fetch(conn, tab), "counts": counts(conn)}), "application/json")
+            return self._send(404, "not found")
+        finally:
+            conn.close()
+
+    def do_POST(self):
+        # The custom header can't be sent cross-site without a CORS preflight we never answer, so other websites can't change data.
+        if not self._host_ok() or self.headers.get("X-Tracker") != "1":
+            return self._send(403, "forbidden")
+        if urlparse(self.path).path != "/api/status":
+            return self._send(404, "not found")
+        try:
+            body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))) or b"{}")
+            job, status = int(body["id"]), body["status"]
+            if status not in db.STATUSES:
+                raise ValueError(status)
+        except (ValueError, KeyError, json.JSONDecodeError) as ex:
+            return self._send(400, f"bad request: {ex}")
+        conn = db.connect(self.db_path)
+        try:
+            if not conn.execute("SELECT 1 FROM jobs WHERE id=?", (job,)).fetchone():
+                return self._send(404, "no such job")
+            db.set_status(conn, job, status, "page")
+            conn.commit()
+        finally:
+            conn.close()
+        return self._send(200, '{"ok":true}', "application/json")
+
+
+def serve(port=None, db_path=None):
+    Handler.db_path = db_path
+    srv = ThreadingHTTPServer(("127.0.0.1", port if port is not None else config.PORT), Handler)
+    return srv
+
+
+if __name__ == "__main__":
+    s = serve()
+    print(f"Job tracker on http://127.0.0.1:{s.server_address[1]}", file=sys.stderr)
+    s.serve_forever()

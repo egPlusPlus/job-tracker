@@ -1,0 +1,329 @@
+"""Pass-bar checks for the tracker. Run: python3 -m unittest -v   (offline; no network, no real database)"""
+import copy
+import json
+import os
+import re
+import tempfile
+import threading
+import time
+import unittest
+import urllib.error
+import urllib.request
+
+from tests import PRIVATE_DIR
+from tracker import config, db, emails, scrape, web
+from tracker.score import parse_pay, score
+
+HERE = os.path.dirname(__file__)
+
+
+def gh_job(i, title, loc="New York, NY", content="<p>Pay: $150,000 - $190,000. Kubernetes, Go, Java.</p>", deadline=None):
+    return {"id": i, "title": title, "location": {"name": loc}, "absolute_url": f"https://example.com/{i}", "updated_at": "2026-12-01T10:00:00-05:00",
+            "first_published": "2026-12-01T10:00:00-05:00", "content": content.replace("<", "&lt;").replace(">", "&gt;"), "offices": [],
+            "application_deadline": deadline}
+
+
+def ashby_job(i, title, loc="Austin, TX", comp="$140K – $200K"):
+    return {"id": i, "title": title, "location": loc, "secondaryLocations": [], "isRemote": False, "isListed": True, "publishedAt": "2026-12-02T10:00:00Z",
+            "jobUrl": f"https://jobs.ashbyhq.com/x/{i}", "descriptionPlain": "We use Python and AWS.", "compensation": {"compensationTierSummary": comp},
+            "workplaceType": "Hybrid"}
+
+
+def lever_job(i, title, loc="Remote - US"):
+    return {"id": i, "text": title, "categories": {"location": loc, "allLocations": [loc]}, "createdAt": 1796000000000, "hostedUrl": f"https://jobs.lever.co/x/{i}",
+            "descriptionPlain": "Terraform and C#.", "lists": [], "salaryRange": {"min": 120000, "max": 140000, "currency": "USD", "interval": "per-year-salary"}}
+
+
+class FakeBoards:
+    """Stands in for the network: a dict of board responses we can edit between runs."""
+
+    def __init__(self):
+        self.gh = {"jobs": [gh_job(1, "Software Engineer II, Backend"), gh_job(2, "Senior Software Engineer, Platform"),
+                            gh_job(3, "Frontend Engineer"), gh_job(4, "Software Engineer", loc="London, UK"),
+                            gh_job(5, "Security Engineer", deadline="2026-12-20")]}
+        self.ashby = {"jobs": [ashby_job("a1", "Product Engineer"), ashby_job("a2", "Recruiter")]}
+        self.lever = [lever_job("l1", "Full Stack Engineer")]
+        self.fail = set()
+
+    def __call__(self, url):
+        if any(f in url for f in self.fail):
+            return None
+        if "greenhouse" in url:
+            return copy.deepcopy(self.gh)
+        if "ashbyhq" in url:
+            return copy.deepcopy(self.ashby)
+        if "lever" in url:
+            return copy.deepcopy(self.lever)
+        return None
+
+
+ROWS = [{"company": "GhCo", "tier": "Startup", "ats": "greenhouse", "board_slug": "ghco"},
+        {"company": "AshCo", "tier": "AI", "ats": "ashby", "board_slug": "ashco"},
+        {"company": "LevCo", "tier": "Startup", "ats": "lever", "board_slug": "levco"}]
+
+
+class TempDB(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.path = os.path.join(self.dir.name, "t.db")
+        self.conn = db.connect(self.path)
+
+    def tearDown(self):
+        self.conn.close()
+        self.dir.cleanup()
+
+
+class ScrapeChecks(TempDB):
+    def test_filters_and_coverage(self):
+        """Coverage: every posting that passes the title+location filter is stored, nothing else."""
+        fake = FakeBoards()
+        r = scrape.run(self.conn, ROWS, get=fake, workers=1)
+        titles = sorted(x[0] for x in self.conn.execute("SELECT title FROM jobs"))
+        self.assertEqual(titles, ["Full Stack Engineer", "Product Engineer", "Security Engineer", "Senior Software Engineer, Platform",
+                                  "Software Engineer II, Backend"])
+        self.assertEqual(r["boards_ok"], 3)
+        self.assertTrue(r["baseline"])
+
+    def test_second_run_adds_nothing(self):
+        """Duplicates: 0 new rows on an identical second run."""
+        fake = FakeBoards()
+        scrape.run(self.conn, ROWS, get=fake, workers=1)
+        n = self.conn.execute("SELECT COUNT(*) FROM jobs").fetchone()[0]
+        r = scrape.run(self.conn, ROWS, get=fake, workers=1)
+        self.assertEqual((r["new"], r["closed"]), (0, 0))
+        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM jobs").fetchone()[0], n)
+
+    def test_repost_with_new_title_updates_in_place(self):
+        fake = FakeBoards()
+        scrape.run(self.conn, ROWS, get=fake, workers=1)
+        fake.gh["jobs"][0]["title"] = "Software Engineer II, Backend Services"
+        r = scrape.run(self.conn, ROWS, get=fake, workers=1)
+        self.assertEqual(r["new"], 0)
+        self.assertEqual(self.conn.execute("SELECT title FROM jobs WHERE job_id='1'").fetchone()[0], "Software Engineer II, Backend Services")
+
+    def test_vanished_job_closes_and_reopens(self):
+        fake = FakeBoards()
+        scrape.run(self.conn, ROWS, get=fake, workers=1)
+        fake.gh["jobs"] = fake.gh["jobs"][1:]
+        r = scrape.run(self.conn, ROWS, get=fake, workers=1)
+        self.assertEqual(r["closed"], 1)
+        self.assertEqual(self.conn.execute("SELECT is_open FROM jobs WHERE job_id='1'").fetchone()[0], 0)
+        fake.gh["jobs"].insert(0, gh_job(1, "Software Engineer II, Backend"))
+        scrape.run(self.conn, ROWS, get=fake, workers=1)
+        self.assertEqual(self.conn.execute("SELECT is_open FROM jobs WHERE job_id='1'").fetchone()[0], 1)
+
+    def test_failed_board_closes_nothing(self):
+        fake = FakeBoards()
+        scrape.run(self.conn, ROWS, get=fake, workers=1)
+        fake.fail.add("greenhouse")
+        r = scrape.run(self.conn, ROWS, get=fake, workers=1)
+        self.assertEqual((r["boards_failed"], r["closed"]), (1, 0))
+        self.assertIn("GhCo", r["errors"][0])
+
+    def test_new_posting_shows_in_new_tab_after_one_run(self):
+        """Freshness: a posting added between runs is in the New tab after the next run."""
+        fake = FakeBoards()
+        scrape.run(self.conn, ROWS, get=fake, workers=1)
+        self.assertEqual(web.fetch(self.conn, "new"), [])  # the first run is the baseline, not "new"
+        fake.gh["jobs"].append(gh_job(9, "Infrastructure Engineer"))
+        r = scrape.run(self.conn, ROWS, get=fake, workers=1)
+        self.assertEqual(r["new"], 1)
+        self.assertEqual([j["title"] for j in web.fetch(self.conn, "new")], ["Infrastructure Engineer"])
+
+    def test_to_apply_rules(self):
+        fake = FakeBoards()
+        scrape.run(self.conn, ROWS, get=fake, workers=1)
+        got = {j["title"] for j in web.fetch(self.conn, "apply")}
+        self.assertNotIn("Senior Software Engineer, Platform", got)  # senior hidden
+        self.assertNotIn("Full Stack Engineer", got)                  # Lever max $140k < floor
+        self.assertIn("Software Engineer II, Backend", got)
+
+    def test_to_apply_newest_first(self):
+        fake = FakeBoards()
+        fake.gh["jobs"].append(dict(gh_job(7, "Backend Engineer II"), first_published="2026-12-03T09:00:00-05:00"))
+        scrape.run(self.conn, ROWS, get=fake, workers=1)
+        posted = [j["posted_at"] for j in web.fetch(self.conn, "apply")]
+        self.assertEqual(posted, sorted(posted, reverse=True))
+        self.assertEqual(web.fetch(self.conn, "apply")[0]["title"], "Backend Engineer II")
+
+
+class PayAndScore(unittest.TestCase):
+    def test_parse_pay(self):
+        self.assertEqual(parse_pay("The range is $150,000 - $190,000 USD"), (150000, 190000))
+        self.assertEqual(parse_pay("$100K – $130K • Offers Equity"), (100000, 130000))
+        self.assertEqual(parse_pay("NYC: $180,000—$220,000; Austin: $160,000—$200,000"), (160000, 220000))
+        self.assertEqual(parse_pay("$45 - $60 per hour"), (None, None))
+        self.assertEqual(parse_pay("no numbers"), (None, None))
+
+    def test_score_reasons(self):
+        s, reasons, gaps = score({"title": "Software Engineer II, Backend", "location": "New York, NY", "pay_max": 190000,
+                                  "description": "Kubernetes and Python"})
+        self.assertGreaterEqual(s, 80)
+        self.assertIn("New York area", reasons)
+        self.assertEqual(gaps, ["Python"])
+        low, reasons, _ = score({"title": "Software Engineer", "location": "Remote", "pay_max": 120000, "description": ""})
+        self.assertLess(low, config.TO_APPLY_MIN_SCORE)
+        self.assertTrue(any("below" in r for r in reasons))
+
+
+def load(path):
+    with open(path) as f:
+        return json.load(f)
+
+
+SAMPLE = os.path.join(HERE, "fixtures", "emails_sample.json")
+PRIVATE = lambda name: os.path.join(PRIVATE_DIR, "fixtures", name)  # noqa: E731
+norm = lambda s: re.sub(r"[^a-z0-9]", "", (s or "").lower())  # noqa: E731
+
+
+def evaluate(msgs, known):
+    """(wrong, missed_action) for labeled messages: label, company and deadline must all match."""
+    known = {k.lower(): k for k in known}
+    wrong, missed_action = [], []
+    for m in msgs:
+        label = emails.classify(m)
+        co = emails.company_of(m, known) if label != "ignore" else None
+        dl = emails.deadline(m) if label in ("assessment", "next_step", "incomplete") else None
+        exp = m["expect"]
+        if (label, norm(co), dl) != (exp["label"], norm(exp["company"]), exp["deadline"]):
+            wrong.append((m["subject"], label, co, dl))
+        if exp["label"] in ("next_step", "assessment") and label not in ("next_step", "assessment"):
+            missed_action.append(m["subject"])
+    return wrong, missed_action
+
+
+class EmailChecks(TempDB):
+    """Made-up emails (committed) so the rules stay tested without anyone's inbox."""
+
+    def test_sample_emails(self):
+        msgs = load(SAMPLE)
+        wrong, missed = evaluate(msgs, {m["expect"]["company"] for m in msgs if m["expect"]["company"]})
+        self.assertEqual((wrong, missed), ([], []))
+
+    def test_sample_ingest(self):
+        res = emails.ingest(self.conn, load(SAMPLE))
+        st = {r["company"]: r["status"] for r in self.conn.execute("SELECT company, status FROM jobs")}
+        self.assertEqual(st["Acme Robotics"], "rejected")       # the later rejection wins over the confirmation
+        self.assertEqual(st["Globex"], "next_step")
+        self.assertEqual(st["Hooli"], "next_step")              # an invite after the closure email reopens it
+        nexts = {j["company"]: j["next_deadline"] for j in web.fetch(self.conn, "next")}
+        self.assertEqual(nexts["Globex"], "2026-12-12")
+        again = emails.ingest(self.conn, load(SAMPLE))
+        self.assertEqual((again["changes"], again["processed"]), ([], 0))  # idempotent
+        self.assertTrue(res["changes"])
+
+
+@unittest.skipUnless(os.path.exists(PRIVATE("expected_statuses.json")), "no private data folder")
+class PrivateDataChecks(TempDB):
+    """Your real (redacted) emails and the statuses you expect, read from the data folder, never from the repo."""
+
+    def test_labeled_threads(self):
+        """Email status: all but one right, and 0 missed next steps."""
+        wrong, missed = evaluate(load(PRIVATE("emails_labeled.json")), load(PRIVATE("known_companies.json")))
+        self.assertLessEqual(len(wrong), 1, wrong)
+        self.assertEqual(missed, [])
+
+    def test_holdout_threads(self):
+        wrong, missed = evaluate(load(PRIVATE("emails_holdout.json")), load(PRIVATE("known_companies.json")))
+        self.assertLessEqual(len(wrong), 1, wrong)
+        self.assertEqual(missed, [])
+
+    def test_deadlines_exact(self):
+        for m in load(PRIVATE("emails_labeled.json")):
+            if m["expect"]["deadline"]:
+                self.assertEqual(emails.deadline(m), m["expect"]["deadline"], m["subject"])
+
+    def test_seed_then_gmail(self):
+        exp = load(PRIVATE("expected_statuses.json"))
+        msgs = load(PRIVATE("emails_labeled.json")) + load(PRIVATE("emails_holdout.json"))
+        scrape.seed_applications(self.conn, os.path.join(PRIVATE_DIR, "applications.csv"))
+        res = emails.ingest(self.conn, msgs)
+        st = lambda co: {r["title"]: r["status"] for r in self.conn.execute("SELECT title, status FROM jobs WHERE company=?", (co,))}  # noqa: E731
+        for co, title, status in exp["statuses"]:
+            self.assertEqual(st(co).get(title), status, (co, title))
+        for co, status in exp["all_roles_status"]:
+            self.assertEqual(set(st(co).values()), {status}, co)
+        nexts = {j["company"] for j in web.fetch(self.conn, "next")}
+        self.assertTrue(set(exp["next_tab_includes"]) <= nexts, nexts)
+        applied = {j["company"] for j in web.fetch(self.conn, "applied")}
+        self.assertTrue(set(exp["applied_tab_includes"]) <= applied, applied)
+        again = emails.ingest(self.conn, msgs)
+        self.assertEqual((again["changes"], again["processed"]), ([], 0))
+        self.assertGreaterEqual(len(res["changes"]), exp["min_changes"])
+
+
+class RepoChecks(unittest.TestCase):
+    def test_guard_blocks_data_files_and_terms(self):
+        from tools.check_private import check
+        bad = check([("applications.csv", "x"), ("sub/tracker.db", ""), ("README.md", "Hi from Jane Doe at Initech")], {"Jane Doe", "Initech"})
+        self.assertEqual(len(bad), 4, bad)
+        self.assertEqual(check([("example/prefs.json", "{}"), ("a.py", "initech-sdk and Initechs")], {"Initech"}), [])
+
+    def test_repo_has_no_personal_data(self):
+        """Nothing tracked by git names you or a company you applied to (terms come from your data folder)."""
+        from tools import check_private
+        terms = check_private.private_terms(PRIVATE_DIR)
+        if not terms:
+            self.skipTest("no private data folder")
+        self.assertEqual(check_private.check(check_private.files(False), terms), [])
+
+
+class WebChecks(TempDB):
+    def setUp(self):
+        super().setUp()
+        scrape.run(self.conn, ROWS, get=FakeBoards(), workers=1)
+        self.srv = web.serve(port=0, db_path=self.path)
+        self.port = self.srv.server_address[1]
+        threading.Thread(target=self.srv.serve_forever, daemon=True).start()
+
+    def tearDown(self):
+        self.srv.shutdown()
+        self.srv.server_close()
+        super().tearDown()
+
+    def req(self, path, data=None, headers=None):
+        r = urllib.request.Request(f"http://127.0.0.1:{self.port}{path}", data=data, headers=headers or {})
+        try:
+            with urllib.request.urlopen(r, timeout=5) as resp:
+                return resp.status, resp.read().decode()
+        except urllib.error.HTTPError as e:
+            return e.code, e.read().decode()
+
+    def test_listens_on_localhost_only(self):
+        self.assertEqual(self.srv.server_address[0], "127.0.0.1")
+
+    def test_pages_render(self):
+        for tab, _ in web.TABS:
+            code, body = self.req(f"/?tab={tab}")
+            self.assertEqual(code, 200, tab)
+        self.assertIn("Software Engineer II, Backend", self.req("/?tab=apply")[1])
+
+    def test_status_change_needs_header(self):
+        jid = self.conn.execute("SELECT id FROM jobs LIMIT 1").fetchone()[0]
+        body = json.dumps({"id": jid, "status": "applied"}).encode()
+        self.assertEqual(self.req("/api/status", body, {"Content-Type": "application/json"})[0], 403)
+        self.assertEqual(self.req("/api/status", body, {"Content-Type": "application/json", "X-Tracker": "1"})[0], 200)
+        self.assertEqual(db.connect(self.path).execute("SELECT status FROM jobs WHERE id=?", (jid,)).fetchone()[0], "applied")
+        self.assertEqual(self.req("/api/status", json.dumps({"id": jid, "status": "bogus"}).encode(), {"X-Tracker": "1"})[0], 400)
+
+    def test_rejects_foreign_host_header(self):
+        self.assertEqual(self.req("/", headers={"Host": "evil.example:8765"})[0], 403)
+
+    def test_page_fast_with_5000_jobs(self):
+        """Speed: the To apply page renders in under 500 ms with 5,000 jobs stored."""
+        rows = [("greenhouse", "big", str(10000 + i), f"Co{i % 300}", "Startup", f"Software Engineer II, Backend {i}", "New York, NY",
+                 "https://example.com", "2026-12-01T00:00:00+00:00", 160000, 200000, 70 + i % 30, '["backend/infra","New York area"]', "[]",
+                 "2026-12-01T00:00:00+00:00", "2026-12-01T00:00:00+00:00") for i in range(5000)]
+        self.conn.executemany("INSERT INTO jobs (ats, board, job_id, company, tier, title, location, url, posted_at, pay_min, pay_max, score, reasons, gaps, "
+                              "first_seen_at, last_seen_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", rows)
+        self.conn.commit()
+        self.req("/?tab=apply")
+        t = time.perf_counter()
+        code, _ = self.req("/?tab=apply")
+        ms = (time.perf_counter() - t) * 1000
+        self.assertEqual(code, 200)
+        self.assertLess(ms, 500, f"{ms:.0f} ms")
+
+
+if __name__ == "__main__":
+    unittest.main()

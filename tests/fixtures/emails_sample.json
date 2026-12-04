@@ -1,0 +1,142 @@
+[
+ {
+  "message_id": "sample01",
+  "thread_id": "thread01",
+  "date": "2026-11-02T17:00:00Z",
+  "sender": "no-reply@ashbyhq.com",
+  "sender_name": "Acme Robotics Hiring Team",
+  "subject": "Thanks for applying to Acme Robotics",
+  "body": "Hi Sam, Thank you for applying to the Software Engineer II, Platform role at Acme Robotics. We've received your application and will review it soon.",
+  "expect": {
+   "label": "applied",
+   "company": "Acme Robotics",
+   "deadline": null
+  }
+ },
+ {
+  "message_id": "sample02",
+  "thread_id": "thread02",
+  "date": "2026-11-10T17:00:00Z",
+  "sender": "no-reply@ashbyhq.com",
+  "sender_name": "Acme Robotics Hiring Team",
+  "subject": "Acme Robotics | Update on your application",
+  "body": "Hi Sam, Thank you for your interest in Acme Robotics. After careful review, we have decided to move forward with other candidates for this role.",
+  "expect": {
+   "label": "rejected",
+   "company": "Acme Robotics",
+   "deadline": null
+  }
+ },
+ {
+  "message_id": "sample03",
+  "thread_id": "thread03",
+  "date": "2026-11-03T15:00:00Z",
+  "sender": "no-reply@greenhouse-mail.io",
+  "sender_name": "Globex",
+  "subject": "Globex - Let's schedule your phone screen",
+  "body": "Hi Sam, thanks for applying to the Backend Engineer role at Globex. We'd love to set up a 30-minute call with our recruiter. Please pick a time that works for you by December 12, 2026.",
+  "expect": {
+   "label": "next_step",
+   "company": "Globex",
+   "deadline": "2026-12-12"
+  }
+ },
+ {
+  "message_id": "sample04",
+  "thread_id": "thread04",
+  "date": "2026-11-04T15:00:00Z",
+  "sender": "no-reply@hackerrank.com",
+  "sender_name": "Initech",
+  "subject": "Initech coding assessment invitation",
+  "body": "Hi Sam, Initech has invited you to complete an online assessment for the Infrastructure Engineer role. You must complete the assessment within 7 days of this email.",
+  "expect": {
+   "label": "assessment",
+   "company": "Initech",
+   "deadline": "2026-11-11"
+  }
+ },
+ {
+  "message_id": "sample05",
+  "thread_id": "thread05",
+  "date": "2026-11-05T15:00:00Z",
+  "sender": "jobs@hooli.com",
+  "sender_name": "Hooli Careers",
+  "subject": "Your application to Hooli",
+  "body": "Hello Sam, thank you for your application. Unfortunately the position has been filled and is no longer available.",
+  "expect": {
+   "label": "closed",
+   "company": "Hooli",
+   "deadline": null
+  }
+ },
+ {
+  "message_id": "sample06",
+  "thread_id": "thread06",
+  "date": "2026-11-06T15:00:00Z",
+  "sender": "noreply@myworkday.com",
+  "sender_name": "Vandelay Industries",
+  "subject": "Complete your application with Vandelay Industries",
+  "body": "You started an application for Software Engineer but haven't yet completed it. Log in to finish your application.",
+  "expect": {
+   "label": "incomplete",
+   "company": "Vandelay Industries",
+   "deadline": null
+  }
+ },
+ {
+  "message_id": "sample07",
+  "thread_id": "thread07",
+  "date": "2026-11-07T15:00:00Z",
+  "sender": "no-reply@greenhouse-mail.io",
+  "sender_name": "Globex",
+  "subject": "Globex demographic survey",
+  "body": "Please consider completing our voluntary demographic survey. It does not affect your application.",
+  "expect": {
+   "label": "ignore",
+   "company": null,
+   "deadline": null
+  }
+ },
+ {
+  "message_id": "sample08",
+  "thread_id": "thread08",
+  "date": "2026-11-08T15:00:00Z",
+  "sender": "talent@piedpiper.com",
+  "sender_name": "Pied Piper Recruiting",
+  "subject": "Pied Piper: one more step",
+  "body": "Hi Sam, before we move on we need some additional information. Please complete this short questionnaire about work authorization.",
+  "expect": {
+   "label": "next_step",
+   "company": "Pied Piper",
+   "deadline": null
+  }
+ },
+ {
+  "message_id": "sample09",
+  "thread_id": "thread09",
+  "date": "2026-11-09T15:00:00Z",
+  "sender": "no-reply@lever.co",
+  "sender_name": "Initech",
+  "subject": "Thank you for your application to Initech",
+  "body": "We received your application for Security Engineer and our team will be in touch if there is a fit.",
+  "expect": {
+   "label": "applied",
+   "company": "Initech",
+   "deadline": null
+  }
+ },
+ {
+  "message_id": "sample10",
+  "thread_id": "thread10",
+  "date": "2026-11-11T15:00:00Z",
+  "sender": "no-reply@ashbyhq.com",
+  "sender_name": "Hooli Recruiting Team",
+  "subject": "Interview invitation - Hooli",
+  "body": "Hi Sam, we would like to invite you to a virtual onsite interview for the Full Stack Engineer role. Please share your availability.",
+  "expect": {
+   "label": "next_step",
+   "company": "Hooli",
+   "deadline": null
+  }
+ }
+]
