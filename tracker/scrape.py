@@ -136,6 +136,8 @@ def seed_applications(conn, path=None):
         jid = find_job(conn, a["company"], a["role"], a["job_id"])
         if jid is None:
             jid, _ = tracked_row(conn, a["company"], a["role"], a["applied"] + "T12:00:00+00:00", notes=a["notes"])
+        if not conn.execute("SELECT 1 FROM status_log WHERE job=? AND status='applied' AND source='applications.csv'", (jid,)).fetchone():
+            conn.execute("INSERT INTO status_log VALUES (?,?,?,?)", (jid, a["applied"] + "T12:00:00+00:00", "applied", "applications.csv"))
         cur = conn.execute("SELECT status FROM jobs WHERE id=?", (jid,)).fetchone()["status"]
         if cur == "new":  # never override a status that came later (from email or the page)
             db.set_status(conn, jid, CSV_STATUS.get(a["status"], "applied"), "applications.csv", at=ts, thread=a["gmail_thread"] or None)

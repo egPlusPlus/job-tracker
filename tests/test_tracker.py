@@ -252,6 +252,16 @@ class PrivateDataChecks(TempDB):
         self.assertGreaterEqual(len(res["changes"]), exp["min_changes"])
 
 
+class SeedChecks(TempDB):
+    def test_seed_logs_applied_date(self):
+        path = os.path.join(self.dir.name, "apps.csv")
+        with open(path, "w") as f:
+            f.write("company,role,job_id,applied,ats,status,status_date,gmail_thread,notes\nGlobex,Backend Engineer,,2026-10-17,Ashby,Rejected,2026-10-30,,\n")
+        scrape.seed_applications(self.conn, path)
+        scrape.seed_applications(self.conn, path)  # safe to repeat
+        self.assertEqual(web.applied_history(self.conn)["globex"], (1, "2026-10-17T12:00:00+00:00"))
+
+
 class RepoChecks(unittest.TestCase):
     def test_guard_blocks_data_files_and_terms(self):
         from tools.check_private import check
@@ -309,6 +319,35 @@ class WebChecks(TempDB):
         self.assertEqual(self.req("/api/status", body, {"Content-Type": "application/json", "X-Tracker": "1"})[0], 200)
         self.assertEqual(db.connect(self.path).execute("SELECT status FROM jobs WHERE id=?", (jid,)).fetchone()[0], "applied")
         self.assertEqual(self.req("/api/status", json.dumps({"id": jid, "status": "bogus"}).encode(), {"X-Tracker": "1"})[0], 400)
+
+    def mark(self, job_id, *steps):
+        jid = self.conn.execute("SELECT id FROM jobs WHERE job_id=?", (job_id,)).fetchone()[0]
+        for status, at in steps:
+            db.set_status(self.conn, jid, status, "test", at=at)
+        self.conn.commit()
+
+    def test_applied_count_and_last_date(self):
+        """Each application counts once, dated when you applied (not when it was rejected)."""
+        self.mark("1", ("applied", "2026-11-20T10:00:00+00:00"))
+        self.mark("5", ("applied", "2026-11-25T10:00:00+00:00"), ("rejected", "2026-11-28T10:00:00+00:00"))
+        self.assertEqual(web.applied_history(self.conn)["ghco"], (2, "2026-11-25T10:00:00+00:00"))
+        self.assertNotIn("ashco", web.applied_history(self.conn))
+        body = self.req("/?tab=all")[1]
+        self.assertIn("applied 2× · last Nov 25", body)        # on GhCo's other open job
+        self.assertIn("rejected you Nov 28", body)
+
+    def test_company_page(self):
+        self.mark("1", ("applied", "2026-11-20T10:00:00+00:00"))
+        self.assertIn('href="/?company=GhCo"', self.req("/?tab=apply")[1])
+        code, body = self.req("/?company=ghco")                 # any capitalization
+        self.assertEqual(code, 200)
+        self.assertIn("<h2>GhCo</h2>", body)
+        self.assertIn("3 open positions · applied 1× · last Nov 20", body)
+        for t in ("Software Engineer II, Backend", "Senior Software Engineer, Platform", "Security Engineer"):
+            self.assertIn(t, body)
+        self.assertNotIn("Product Engineer", body)              # another company's job
+        self.assertIn("Your applications", body)
+        self.assertIn("No matching open positions", self.req("/?company=Nobody%20Inc")[1])
 
     def test_rejects_foreign_host_header(self):
         self.assertEqual(self.req("/", headers={"Host": "evil.example:8765"})[0], 403)

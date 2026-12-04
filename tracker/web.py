@@ -8,7 +8,7 @@ import json
 import re
 import sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, quote, urlparse
 
 from . import config, db
 from .filters import LOC_OK, REGIONS, region
@@ -47,6 +47,18 @@ def tab_query(tab):
     if tab == "skipped":
         return "status='skipped'", [], "status_at DESC"
     return "is_open=1 AND ats!='tracked' AND status IN ('new','shortlisted')", [], "score DESC, posted_at DESC"
+
+
+APPLIED = ("applied", "next_step", "interviewing", "offer", "rejected", "closed")  # statuses that mean you applied
+IN_APPLIED = "(" + ",".join(f"'{x}'" for x in APPLIED) + ")"
+# When you applied to a job: its first status that means you applied (applications.csv logs the real applied date).
+APPLIED_AT = f"(SELECT MIN(l.at) FROM status_log l WHERE l.job=jobs.id AND l.status IN {IN_APPLIED})"
+
+
+def applied_history(conn):
+    """{company (lowercase): (applications sent, date of the latest one)}."""
+    return {r[0]: (r[1], r[2]) for r in conn.execute(
+        f"SELECT lower(company), COUNT(*), MAX(COALESCE({APPLIED_AT}, status_at)) FROM jobs WHERE status IN {IN_APPLIED} GROUP BY lower(company)")}
 
 
 def fetch(conn, tab, limit=5000):
@@ -127,15 +139,25 @@ STATUS_LABEL = {"new": "New", "shortlisted": "Shortlisted", "applied": "Applied"
                 "offer": "Offer", "rejected": "Rejected", "closed": "Closed", "skipped": "Skipped"}
 
 
-def row(j, tab, rejected=None):
+def short_date(iso):
+    """'Nov 25' in this Mac's time zone (stored times are UTC)."""
+    t = dt.datetime.fromisoformat(iso.replace("Z", "+00:00"))
+    return f"{(t.astimezone() if t.tzinfo else t):%b %-d}"
+
+
+def row(j, tab, rejected=None, history=None):
     gmail = f'<a href="https://mail.google.com/mail/u/0/#all/{e(j["gmail_thread"])}" target="_blank" rel="noopener">email</a>' if j["gmail_thread"] else ""
     title = f'<a href="{e(j["url"])}" target="_blank" rel="noopener">{e(j["title"])}</a>' if j["url"] else e(j["title"])
     chips = "".join(f'<span class="chip{" gap" if r.startswith("asks for") or r.startswith("below") else ""}">{e(r)}</span>'
                     for r in j["reasons"])
     closed = '<span class="chip gap">posting closed</span>' if not j["is_open"] and j["ats"] != "tracked" else ""
     when = (rejected or {}).get(j["company"].lower())
+    sent, last = (history or {}).get(j["company"].lower(), (0, None))
+    if sent and j["status"] in ("new", "shortlisted"):
+        closed += (f'<span class="chip sent" title="applications you have sent to this company">applied {sent}×'
+                   f'{" · last " + short_date(last) if last else ""}</span>')
     if when and j["status"] in ("new", "shortlisted"):
-        closed += f'<span class="chip gap" title="another application here was rejected">rejected you {dt.date.fromisoformat(when[:10]):%b %-d}</span>'
+        closed += f'<span class="chip gap" title="another application here was rejected">rejected you {short_date(when)}</span>'
     nxt = ""
     if j["next_action"] and j["status"] in ("next_step", "interviewing", "offer", "shortlisted"):
         nxt = f'<div class="next">{e(j["next_action"])} {due(j["next_deadline"])}</div>'
@@ -150,7 +172,7 @@ def row(j, tab, rejected=None):
     return f'''<article class="job" data-q="{search}" data-region="{e(region_of(j["location"] or ""))}" data-posted="{posted_ms(j["posted_at"])}" data-score="{j["score"] if j["ats"] != "tracked" else -1}">
   {score}
   <div class="main">
-    <div class="top"><span class="company">{e(j["company"])}</span><span class="muted">{e(j["tier"] or "")}</span><span class="status st-{j["status"]}">{STATUS_LABEL[j["status"]]}</span>{closed}</div>
+    <div class="top"><a class="company" href="/?company={quote(j["company"])}" title="All open positions at {e(j["company"])}">{e(j["company"])}</a><span class="muted">{e(j["tier"] or "")}</span><span class="status st-{j["status"]}">{STATUS_LABEL[j["status"]]}</span>{closed}</div>
     <div class="title">{title}</div>
     {nxt}
     <div class="meta"><span>{short_loc(j["location"])}</span>{pay(j) if j["ats"] != "tracked" else ""}<span class="muted">{"posted " + ago(j["posted_at"]) if j["posted_at"] else "since " + ago(j["status_at"])}</span>{apply_deadline}{gmail}</div>
@@ -175,10 +197,11 @@ main{padding:0 24px 60px;max-width:1100px}.empty{color:var(--muted);padding:40px
 .job{display:grid;grid-template-columns:44px 1fr auto;gap:14px;background:var(--card);border:1px solid var(--line);border-radius:12px;padding:14px 16px;margin-bottom:10px}
 .score{width:44px;height:44px;border-radius:10px;display:grid;place-items:center;font-weight:700;font-variant-numeric:tabular-nums;background:var(--chip)}
 .s8,.s9{background:color-mix(in srgb,var(--good) 22%,var(--card));color:var(--good)}.s6,.s7{background:color-mix(in srgb,var(--accent) 16%,var(--card));color:var(--accent)}.tracked{color:var(--muted)}
-.top{display:flex;gap:8px;align-items:center;flex-wrap:wrap;font-size:12px}.company{font-weight:650;font-size:13px}.muted{color:var(--muted)}
+.top{display:flex;gap:8px;align-items:center;flex-wrap:wrap;font-size:12px}.company{font-weight:650;font-size:13px;color:inherit;text-decoration:none}.company:hover{color:var(--accent);text-decoration:underline}.muted{color:var(--muted)}
 .title{font-size:15px;font-weight:600;margin:2px 0 4px}.title a{color:var(--ink);text-decoration:none}.title a:hover{color:var(--accent);text-decoration:underline}
 .meta{display:flex;gap:14px;flex-wrap:wrap;color:var(--ink);font-size:13px}.meta a{color:var(--accent)}.pay{font-variant-numeric:tabular-nums}.pay.low{color:var(--bad)}
-.chips{display:flex;gap:5px;flex-wrap:wrap;margin-top:7px}.chip{font-size:11.5px;padding:2px 8px;border-radius:20px;background:var(--chip);color:var(--muted)}.chip.gap{color:var(--warn)}
+.chips{display:flex;gap:5px;flex-wrap:wrap;margin-top:7px}.chip{font-size:11.5px;padding:2px 8px;border-radius:20px;background:var(--chip);color:var(--muted)}.chip.gap{color:var(--warn)}.chip.sent{color:var(--accent);background:color-mix(in srgb,var(--accent) 12%,transparent)}
+.co{padding:18px 0 4px}.co h2{margin:6px 0 2px;font-size:22px}.co p{margin:0}.co a{text-decoration:none;font-size:12px}main h3{font-size:14px;margin:22px 0 8px}
 .status{font-size:11px;padding:1px 7px;border-radius:5px;background:var(--chip)}.st-next_step,.st-interviewing,.st-offer{background:var(--accent);color:#fff}.st-rejected{color:var(--bad)}.st-shortlisted{color:var(--accent)}
 .next{margin:4px 0 6px;font-weight:600}.due{font-size:12px;font-weight:600;color:var(--muted);margin-left:6px}.due.soon{color:var(--warn)}.due.overdue{color:var(--bad)}
 .notes{font-size:12px;color:var(--muted);margin-top:6px}
@@ -191,9 +214,9 @@ button:hover{border-color:var(--accent)}button:active{transform:translateY(1px)}
 
 JS = """
 const q=document.getElementById('q'),rg=document.getElementById('region'),pd=document.getElementById('posted'),so=document.getElementById('sort');
-const main=document.querySelector('main'),cards=[...document.querySelectorAll('.job')];
+const cards=[...document.querySelectorAll('.job')];
 function sortCards(){const k=so.value,by={recent:a=>+a.dataset.posted||0,fit:a=>+a.dataset.score};
- const list=k?[...cards].sort((a,b)=>by[k](b)-by[k](a)||(+b.dataset.posted||0)-(+a.dataset.posted||0)):cards;list.forEach(a=>main.appendChild(a))}
+ const list=k?[...cards].sort((a,b)=>by[k](b)-by[k](a)||(+b.dataset.posted||0)-(+a.dataset.posted||0)):cards;list.forEach(a=>a.parentElement.appendChild(a))}
 const KEEP='tracker-filters';
 function filt(){const t=q.value.toLowerCase().trim(),r=rg.value,h=+pd.value,since=h?Date.now()-h*3600e3:0;let n=0;
  document.querySelectorAll('.job').forEach(a=>{const p=+a.dataset.posted;
@@ -230,18 +253,49 @@ def health(conn):
 
 def page(conn, tab):
     jobs = fetch(conn, tab)
+    body = cards(conn, jobs, tab) or f'<p class="empty">{EMPTY[tab]}</p>'
+    return layout(conn, tab, body, len(jobs))
+
+
+def cards(conn, jobs, tab):
+    rejected = {r[0].lower(): r[1] for r in conn.execute("SELECT company, MAX(status_at) FROM jobs WHERE status='rejected' GROUP BY company")}
+    history = applied_history(conn)
+    return "\n".join(row(j, tab, rejected, history) for j in jobs)
+
+
+def company_page(conn, name):
+    """Every open position at one company, then every application you sent there."""
+    q = lambda w, order: [db.row_dict(r) for r in conn.execute(  # noqa: E731
+        f"SELECT {COLS} FROM jobs WHERE lower(company)=lower(?) AND {w} ORDER BY {order}", (name,))]
+    open_jobs = q("is_open=1 AND ats!='tracked'", "posted_at IS NULL, posted_at DESC, score DESC")
+    apps = q(f"status IN {IN_APPLIED}", f"COALESCE({APPLIED_AT}, status_at) DESC")
+    shown = (open_jobs or apps or [{"company": name}])[0]["company"]
+    sent, last = applied_history(conn).get(name.lower(), (0, None))
+    rejected = sum(j["status"] == "rejected" for j in apps)
+    facts = [f"{len(open_jobs)} open position{'s' * (len(open_jobs) != 1)}"]
+    facts.append(f"applied {sent}× · last {short_date(last)}" if sent else "never applied")
+    if rejected:
+        facts.append(f"{rejected} rejected")
+    none_open = ('<p class="empty">No matching open positions on this company\'s job board. It may post only on its own career site, '
+                 'or nothing matches your role and location filters.</p>')
+    body = (f'<section class="co"><a href="javascript:history.back()" class="muted">← Back</a><h2>{e(shown)}</h2>'
+            f'<p class="muted">{" · ".join(facts)}</p></section>'
+            f'<h3>Open positions <span class="muted">{len(open_jobs)}</span></h3><div class="list">{cards(conn, open_jobs, "all") or none_open}</div>'
+            + (f'<h3>Your applications <span class="muted">{len(apps)}</span></h3><div class="list">{cards(conn, apps, "applied")}</div>' if apps else ""))
+    return layout(conn, None, body, len(open_jobs) + len(apps), title=shown)
+
+
+def layout(conn, tab, body, shown, title=None):
     n = counts(conn)
     nav = "".join(f'<a href="/?tab={k}" class="{"on" if k == tab else ""} {"hot" if k == "next" and n[k] else ""}">{v}<span class="n">{n[k]}</span></a>' for k, v in TABS)
-    rejected = {r[0].lower(): r[1] for r in conn.execute("SELECT company, MAX(status_at) FROM jobs WHERE status='rejected' GROUP BY company")}
-    body = "\n".join(row(j, tab, rejected) for j in jobs) or f'<p class="empty">{EMPTY[tab]}</p>'
     return f"""<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Job tracker</title><style>{CSS}</style></head><body>
+<title>{e(title + " · ") if title else ""}Job tracker</title><style>{CSS}</style></head><body>
 <header><h1>Job tracker</h1><div class="health">{health(conn)}</div><nav>{nav}</nav></header>
 <div class="tools"><input id="q" type="search" placeholder="Filter by company, title or city" autocomplete="off">
 <select id="region"><option value="">Any location</option>{REGION_OPTIONS}<option value="remote">Remote only</option></select>
 <select id="posted" aria-label="date posted"><option value="">Posted any time</option><option value="24">Past 24 hours</option><option value="72">Past 3 days</option><option value="168">Past week</option><option value="336">Past 2 weeks</option><option value="720">Past month</option></select>
 <select id="sort" aria-label="sort"><option value="">Default order</option><option value="recent">Newest posted</option><option value="fit">Best fit</option></select>
-<span class="muted" style="align-self:center"><span id="shown">{len(jobs)}</span> shown</span></div>
+<span class="muted" style="align-self:center"><span id="shown">{shown}</span> shown</span></div>
 <main>{body}</main><script>{JS}</script></body></html>"""
 
 
@@ -273,6 +327,9 @@ class Handler(BaseHTTPRequestHandler):
         tab = tab if tab in dict(TABS) else "next"
         conn = db.connect(self.db_path)
         try:
+            company = parse_qs(u.query).get("company", [""])[0].strip()
+            if u.path == "/" and company:
+                return self._send(200, company_page(conn, company))
             if u.path == "/":
                 return self._send(200, page(conn, tab))
             if u.path == "/api/jobs":
