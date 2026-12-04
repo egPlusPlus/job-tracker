@@ -36,6 +36,7 @@ Run `python3 tools/check_private.py` to check the whole repo.
 |---|---|
 | `python3 -m tracker.scrape` | Check every board once (`--seed` also imports `applications.csv`) |
 | `python3 -m tracker.web` | Run the page at http://127.0.0.1:8777 |
+| `python3 -m tracker.gmail_sync` | Sync job emails now (`--check` shows whether Claude Code can see the Gmail tools) |
 | `python3 -m tracker.emails messages.json` | Apply job emails (fetched by the sync in [ops/email_sync_prompt.md](ops/email_sync_prompt.md)) |
 | `sh ops/install.sh` / `sh ops/uninstall.sh` | Run the hourly check and the page in the background (launchd), or stop them |
 | `python3 -m unittest -v` | Offline checks on example data; checks on your own emails also run when your data folder has them |
@@ -44,3 +45,12 @@ Run `python3 tools/check_private.py` to check the whole repo.
 The page has tabs for **Next steps** (interviews, assessments, questionnaires; soonest deadline first), **To apply**
 (newest posting first), **New**, **Applied**, **Rejected & closed** and **Skipped**. Each job's fit score shows its
 reasons: role type, location, level, pay against your floor, posting age, and which strengths and gaps the description mentions.
+
+**Check boards now** and **Sync email** at the top of the page run the same jobs on demand. The page reloads itself
+after every new board check or sync (hourly, from a button, or from another tab), keeping your filters and scroll position,
+unless you're typing.
+
+Email sync runs [Claude Code](https://claude.com/claude-code) headless with your claude.ai Gmail connector. Claude gets no
+shell or file tools and only the two Gmail tools that read (search and open a thread); every Gmail tool that could change
+your mailbox is denied by name. Claude Code must be signed in (`claude`, then `/login`). If your connector's tools have a
+different prefix than `mcp__claude_ai_Gmail__`, set `"gmail_tool_prefix"` in your `prefs.json`.

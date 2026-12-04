@@ -5,8 +5,11 @@ Usage: python3 -m tracker.web      then open http://127.0.0.1:8777
 import datetime as dt
 import html
 import json
+import os
 import re
+import subprocess
 import sys
+import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, quote, urlparse
 
@@ -191,6 +194,7 @@ header{position:sticky;top:0;z-index:2;background:color-mix(in srgb,var(--bg) 88
 h1{font-size:17px;margin:0 0 2px;font-weight:650}.bar{display:flex;justify-content:space-between;gap:16px;align-items:flex-start;flex-wrap:wrap}
 #add{display:flex;gap:6px;align-items:center;flex-wrap:wrap}#add input{width:min(360px,60vw)}#add input,#add select,#add button{font:inherit;font-size:13px;padding:6px 9px;border:1px solid var(--line);border-radius:8px;background:var(--card);color:var(--ink)}
 #add button{background:var(--accent);border-color:var(--accent);color:#fff;cursor:pointer}#add button:disabled{opacity:.5}#add-msg{font-size:12px;max-width:340px}.err{color:var(--bad)}
+.runs{display:flex;gap:6px;align-items:center;margin-top:6px;flex-wrap:wrap}.runs button{font:inherit;font-size:12px;padding:4px 9px;border:1px solid var(--line);border-radius:8px;background:var(--card);color:var(--ink);cursor:pointer}.runs button:disabled{opacity:.55;cursor:default}#run-msg{font-size:12px}
 .job.added{outline:2px solid var(--accent);outline-offset:2px}.health{font-size:12px;color:var(--muted)}.health .warn{color:var(--warn);font-weight:600}
 nav{display:flex;gap:2px;margin-top:10px;overflow-x:auto}nav a{padding:8px 12px;color:var(--muted);text-decoration:none;border-bottom:2px solid transparent;white-space:nowrap}
 nav a.on{color:var(--ink);border-color:var(--accent);font-weight:600}nav .n{display:inline-block;min-width:20px;margin-left:5px;padding:0 6px;border-radius:9px;background:var(--chip);font-size:11px;text-align:center}
@@ -239,6 +243,24 @@ document.getElementById('add').addEventListener('submit',async ev=>{ev.preventDe
   location.href='/?company='+encodeURIComponent(d.company)+'&added='+d.id}catch(e){msg.className='err';msg.textContent='Could not reach the tracker.';btn.disabled=false}});
 const added=new URLSearchParams(location.search).get('added');
 if(added){const a=document.querySelector('.job[data-id="'+added+'"]');if(a){a.classList.add('added');a.scrollIntoView({block:'center'})}}
+// Board check / Gmail sync buttons, and reload after every new run (hourly check, a button, or a sync)
+const LABEL={boards:'Checking boards…',email:'Syncing email…'},runMsg=document.getElementById('run-msg');
+const seen={s:+document.body.dataset.scrapeRun,m:+document.body.dataset.emailRun};let busy=false,lastErr={};
+function idle(){const a=document.activeElement;return !(a&&a.matches('input,textarea')&&a.value)&&!document.getElementById('add-url').value}
+function reload(){sessionStorage.setItem('tracker-scroll',scrollY);location.reload()}
+async function poll(){try{const st=await (await fetch('/api/state',{cache:'no-store'})).json();
+ busy=Object.values(st.tasks).some(t=>t.running);
+ document.querySelectorAll('button[data-task]').forEach(b=>{const t=st.tasks[b.dataset.task];b.disabled=t.running});
+ const run=Object.entries(st.tasks).find(([k,t])=>t.running),err=Object.entries(st.tasks).find(([k,t])=>t.error&&lastErr[k]!==t.error);
+ if(run){runMsg.className='muted';runMsg.textContent=LABEL[run[0]]}
+ else if(err){runMsg.className='err';runMsg.textContent=err[1].error;lastErr[err[0]]=err[1].error}
+ else if(!runMsg.classList.contains('err'))runMsg.textContent='';
+ if(((st.scrape_run||0)!==seen.s||(st.email_run||0)!==seen.m)&&!run&&idle())reload()}catch(e){}
+ setTimeout(poll,busy?3000:60000)}
+document.querySelectorAll('button[data-task]').forEach(b=>b.addEventListener('click',async()=>{b.disabled=true;runMsg.className='muted';runMsg.textContent=LABEL[b.dataset.task];
+ await fetch('/api/run',{method:'POST',headers:{'Content-Type':'application/json','X-Tracker':'1'},body:JSON.stringify({task:b.dataset.task})});busy=true;setTimeout(poll,1500)}));
+{const y=sessionStorage.getItem('tracker-scroll');if(y!==null){sessionStorage.removeItem('tracker-scroll');scrollTo(0,+y)}}
+setTimeout(poll,5000);
 document.addEventListener('click',ev=>{const b=ev.target.closest('button[data-s]');if(b)setStatus(b.dataset.id,b.dataset.s,b)});
 document.addEventListener('change',ev=>{const s=ev.target.closest('select[data-id]');if(s)setStatus(s.dataset.id,s.value,s)});
 """
@@ -250,7 +272,7 @@ EMPTY = {"next": "Nothing waiting on you. Interview invites, assessments and que
 
 def health(conn):
     s = conn.execute("SELECT * FROM runs WHERE kind='scrape' AND finished_at IS NOT NULL ORDER BY id DESC LIMIT 1").fetchone()
-    m = conn.execute("SELECT * FROM runs WHERE kind='email' ORDER BY id DESC LIMIT 1").fetchone()
+    m = conn.execute("SELECT * FROM runs WHERE kind='email' AND coalesce(errors, '[]') = '[]' ORDER BY id DESC LIMIT 1").fetchone()
     parts = []
     if s:
         stale = (dt.datetime.now(dt.timezone.utc) - dt.datetime.fromisoformat(s["finished_at"])).total_seconds() > 2.5 * 3600
@@ -299,10 +321,14 @@ def company_page(conn, name):
 
 def layout(conn, tab, body, shown, title=None):
     n = counts(conn)
+    st = state(conn)
     nav = "".join(f'<a href="/?tab={k}" class="{"on" if k == tab else ""} {"hot" if k == "next" and n[k] else ""}">{v}<span class="n">{n[k]}</span></a>' for k, v in TABS)
     return f"""<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>{e(title + " · ") if title else ""}Job tracker</title><style>{CSS}</style></head><body>
-<header><div class="bar"><div><h1>Job tracker</h1><div class="health">{health(conn)}</div></div>
+<title>{e(title + " · ") if title else ""}Job tracker</title><style>{CSS}</style></head>
+<body data-scrape-run="{st['scrape_run'] or 0}" data-email-run="{st['email_run'] or 0}">
+<header><div class="bar"><div><h1>Job tracker</h1><div class="health">{health(conn)}</div>
+<div class="runs"><button type="button" data-task="boards">Check boards now</button><button type="button" data-task="email">Sync email</button>
+<span id="run-msg" class="muted" role="status"></span></div></div>
 <form id="add"><input id="add-url" type="url" required placeholder="Paste a job link to add it" autocomplete="off">
 <select id="add-status" aria-label="status for the added job"><option value="applied">Applied</option><option value="shortlisted">Shortlisted</option></select>
 <button>Add</button><span id="add-msg" class="muted" role="status"></span></form></div><nav>{nav}</nav></header>
@@ -314,9 +340,51 @@ def layout(conn, tab, body, shown, title=None):
 <main>{body}</main><script>{JS}</script></body></html>"""
 
 
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+TASKS = {"boards": ["-m", "tracker.scrape", "--force"], "email": ["-m", "tracker.gmail_sync"]}
+TASK_STATE = {k: {"running": False, "error": None} for k in TASKS}
+TASK_LOCK = threading.Lock()
+
+
+def spawn(argv, env):
+    """Run one task to completion; returns (exit code, last line of its error output)."""
+    p = subprocess.run(argv, env=env, cwd=ROOT, capture_output=True, text=True, timeout=1800)
+    err = [ln for ln in p.stderr.strip().splitlines() if ln.strip()]
+    return p.returncode, (err[-1] if err else "")
+
+
+def start_task(kind, db_path):
+    """Start a board check or Gmail sync in the background. False if one of that kind is already running."""
+    with TASK_LOCK:
+        if TASK_STATE[kind]["running"]:
+            return False
+        TASK_STATE[kind].update(running=True, error=None)
+    env = dict(os.environ, **({"TRACKER_DB": db_path} if db_path else {}))
+
+    def work():
+        try:
+            code, err = (Handler.spawn or spawn)([sys.executable] + TASKS[kind], env)
+            error = (err or f"exited with code {code}") if code else None
+        except Exception as ex:  # noqa: BLE001 — shown on the page, never crashes the server
+            error = str(ex)
+        with TASK_LOCK:
+            TASK_STATE[kind].update(running=False, error=error)
+    threading.Thread(target=work, daemon=True).start()
+    return True
+
+
+def state(conn):
+    scrape = conn.execute("SELECT MAX(id) FROM runs WHERE kind='scrape' AND finished_at IS NOT NULL").fetchone()[0]
+    email = conn.execute("SELECT MAX(id) FROM runs WHERE kind='email' AND coalesce(errors, '[]') = '[]'").fetchone()[0]  # a failed sync isn't news
+    with TASK_LOCK:
+        tasks = {k: dict(v) for k, v in TASK_STATE.items()}
+    return {"scrape_run": scrape, "email_run": email, "tasks": tasks}
+
+
 class Handler(BaseHTTPRequestHandler):
     db_path = None
     add_link = None  # tests swap in an offline version
+    spawn = None  # tests swap in a fake task runner
 
     def log_message(self, *a):
         pass
@@ -348,6 +416,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(200, company_page(conn, company))
             if u.path == "/":
                 return self._send(200, page(conn, tab))
+            if u.path == "/api/state":
+                return self._send(200, json.dumps(state(conn)), "application/json")
             if u.path == "/api/jobs":
                 return self._send(200, json.dumps({"tab": tab, "jobs": fetch(conn, tab), "counts": counts(conn)}), "application/json")
             return self._send(404, "not found")
@@ -361,6 +431,15 @@ class Handler(BaseHTTPRequestHandler):
         path = urlparse(self.path).path
         if path == "/api/add":
             return self._add()
+        if path == "/api/run":
+            try:
+                kind = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))) or b"{}")["task"]
+                if kind not in TASKS:
+                    raise ValueError(kind)
+            except (ValueError, KeyError, TypeError, json.JSONDecodeError):
+                return self._send(400, '{"error":"task must be boards or email"}', "application/json")
+            ok = start_task(kind, self.db_path)
+            return self._send(202 if ok else 409, json.dumps({"started": ok}), "application/json")
         if path != "/api/status":
             return self._send(404, "not found")
         try:

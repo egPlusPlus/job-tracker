@@ -408,6 +408,43 @@ class LinkChecks(TempDB):
         self.assertEqual((r["details"], r["title"], r["status"]), (False, "(role unknown)", "applied"))
 
 
+class GmailSyncChecks(TempDB):
+    def test_claude_gets_only_read_tools(self):
+        from tracker import gmail_sync as g
+        argv = g.claude_argv("x")
+        self.assertEqual(argv[argv.index("--tools") + 1], "")  # no shell, no file access
+        allowed = argv[argv.index("--allowedTools") + 1].split(",")
+        self.assertEqual(sorted(a.rsplit("__", 1)[1] for a in allowed), ["get_thread", "search_threads"])
+        denied = argv[argv.index("--disallowedTools") + 1]
+        for t in ("send_message", "reply", "forward", "create_draft", "trash_thread", "label_message", "update_message_labels"):
+            self.assertIn(g.PREFIX + t, denied)
+
+    def test_sync_reads_only_unseen_messages(self):
+        from tracker import gmail_sync as g
+        emails.ingest(self.conn, [{"message_id": "old", "thread_id": "old", "date": "2026-11-20T00:00:00Z", "sender": "a@b.com",
+                                   "sender_name": "", "subject": "hello", "body": ""}])
+        asked = []
+
+        def ask(prompt):
+            asked.append(prompt)
+            if "search_threads" in prompt and "Windows" in prompt:
+                return 'Done. <json>["old", "n1"]</json>'
+            return ('<json>[{"message_id": "n1", "thread_id": "n1", "date": "2026-11-25T23:45:07Z", "sender": "no-reply@brightpath.com", '
+                    '"sender_name": "", "subject": "Thank you for applying to Brightpath", "body": "Thank you for applying to '
+                    'Brightpath\'s Data Engineer position!"}, {"message_id": "not-asked", "subject": "x"}]</json>')
+        res = g.sync(self.conn, ask=ask)
+        self.assertEqual((res["found"], res["new"], res["processed"]), (2, 1, 1))
+        self.assertIn("n1", asked[1])
+        self.assertNotIn("\nold", asked[1])  # already-ingested messages are never read again
+        self.assertEqual(self.conn.execute("SELECT label FROM emails WHERE message_id='n1'").fetchone()[0], "applied")
+        self.assertIsNone(self.conn.execute("SELECT 1 FROM emails WHERE message_id='not-asked'").fetchone())
+
+    def test_not_signed_in_is_explained(self):
+        from tracker import gmail_sync as g
+        with self.assertRaises(g.SyncError):
+            g.extract_json("no json here")
+
+
 class RepoChecks(unittest.TestCase):
     def test_guard_blocks_data_files_and_terms(self):
         from tools.check_private import check
@@ -465,6 +502,40 @@ class WebChecks(TempDB):
         self.assertEqual(self.req("/api/status", body, {"Content-Type": "application/json", "X-Tracker": "1"})[0], 200)
         self.assertEqual(db.connect(self.path).execute("SELECT status FROM jobs WHERE id=?", (jid,)).fetchone()[0], "applied")
         self.assertEqual(self.req("/api/status", json.dumps({"id": jid, "status": "bogus"}).encode(), {"X-Tracker": "1"})[0], 400)
+
+    def test_run_buttons_start_background_tasks(self):
+        started = []
+        web.Handler.spawn = staticmethod(lambda argv, env: started.append(argv) or (0, ""))
+        try:
+            h = {"Content-Type": "application/json", "X-Tracker": "1"}
+            self.assertEqual(self.req("/api/run", json.dumps({"task": "boards"}).encode(), {"Content-Type": "application/json"})[0], 403)
+            self.assertEqual(self.req("/api/run", json.dumps({"task": "boards"}).encode(), h)[0], 202)
+            self.assertEqual(self.req("/api/run", json.dumps({"task": "email"}).encode(), h)[0], 202)
+            self.assertEqual(self.req("/api/run", json.dumps({"task": "rm -rf"}).encode(), h)[0], 400)
+            for _ in range(50):
+                if len(started) == 2:
+                    break
+                time.sleep(0.02)
+            self.assertIn(["-m", "tracker.scrape", "--force"], [a[1:] for a in started])
+            self.assertIn(["-m", "tracker.gmail_sync"], [a[1:] for a in started])
+        finally:
+            web.Handler.spawn = None
+        body = self.req("/")[1]
+        self.assertIn('data-task="boards"', body)
+        self.assertIn('data-task="email"', body)
+
+    def test_state_reports_latest_runs_for_auto_reload(self):
+        code, body = self.req("/api/state")
+        st = json.loads(body)
+        last = self.conn.execute("SELECT MAX(id) FROM runs WHERE kind='scrape' AND finished_at IS NOT NULL").fetchone()[0]
+        self.assertEqual((code, st["scrape_run"]), (200, last))
+        self.assertIn(f'data-scrape-run="{last}"', self.req("/")[1])  # the page compares this with /api/state and reloads
+        self.assertFalse(st["tasks"]["boards"]["running"])
+        self.conn.execute("INSERT INTO runs (kind, started_at, finished_at) VALUES ('email', '2026-12-01', '2026-12-01')")
+        ok_run = self.conn.execute("SELECT MAX(id) FROM runs").fetchone()[0]
+        self.conn.execute("INSERT INTO runs (kind, started_at, finished_at, errors) VALUES ('email', '2026-12-02', '2026-12-02', 'not signed in')")
+        self.conn.commit()
+        self.assertEqual(json.loads(self.req("/api/state")[1])["email_run"], ok_run)  # a failed sync doesn't reload the page
 
     def mark(self, job_id, *steps):
         jid = self.conn.execute("SELECT id FROM jobs WHERE job_id=?", (job_id,)).fetchone()[0]
