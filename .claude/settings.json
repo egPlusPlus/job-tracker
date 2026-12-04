@@ -1,0 +1,33 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(python3 -m unittest:*)",
+      "Bash(python3 tools/check_private.py:*)",
+      "Bash(python3 -m tracker.scrape:*)",
+      "Bash(git add:*)", "Bash(git commit:*)", "Bash(git diff:*)",
+      "Bash(git log:*)", "Bash(git status:*)", "Bash(git switch:*)",
+      "Bash(git worktree:*)", "Bash(git fetch:*)", "Bash(git rebase:*)",
+      "Bash(gh pr create:*)", "Bash(gh pr view:*)", "Bash(gh pr checks:*)",
+      "Bash(gh pr list:*)", "Bash(gh run view:*)"
+    ],
+    "ask": [
+      "Bash(git push:*)",
+      "Bash(gh pr merge:*)",
+      "Bash(gh repo create:*)",
+      "Bash(sh ops/install.sh:*)",
+      "Bash(sh ops/uninstall.sh:*)",
+      "Bash(python3 -m tracker.emails:*)",
+      "Edit(.github/**)",
+      "Edit(.claude/**)",
+      "Edit(.githooks/**)",
+      "Edit(tools/check_private.py)"
+    ],
+    "deny": [
+      "Bash(git push --force:*)",
+      "Bash(git push -f:*)",
+      "Bash(git config core.hooksPath:*)",
+      "Read(.env)",
+      "Read(.env.*)"
+    ]
+  }
+}

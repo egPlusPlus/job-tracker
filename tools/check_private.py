@@ -4,6 +4,8 @@ Usage: python3 tools/check_private.py            (check every file git would tra
        python3 tools/check_private.py --staged   (check what is about to be committed; the pre-commit hook runs this)
 Fails on data files by name (applications.csv, prefs.json, tracker.db, ...) anywhere outside example/, and on any text
 from your data folder's private_terms.txt or any company you applied to (from applications.csv and tracker.db).
+Terms listed in the data folder's private_allow.txt are never flagged (for company names that are also ordinary
+technical words, such as a tool's name).
 """
 import csv
 import os
@@ -15,7 +17,7 @@ import sys
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DATA_DIR = os.path.abspath(os.path.expanduser(os.environ.get("JOBHUNT_DATA") or "~/job-hunt-data"))
 DATA_FILES = {"applications.csv", "watchlist.csv", "watchlist.md", "prefs.json", "pipeline.md", "skill-gaps.md", "notes.md",
-              "private_terms.txt", "known_companies.json", "expected_statuses.json", "emails_labeled.json", "emails_holdout.json"}
+              "private_terms.txt", "private_allow.txt", "known_companies.json", "expected_statuses.json", "emails_labeled.json", "emails_holdout.json"}
 DATA_EXT = (".db", ".db-wal", ".db-shm", ".sqlite")
 SKIP = {"tools/check_private.py"}  # describes the rules; holds no data
 
@@ -38,7 +40,12 @@ def private_terms(data_dir=DATA_DIR):
         except sqlite3.Error:
             pass
         conn.close()
-    return {t for t in terms if len(t) >= 3}
+    allow = set()
+    path = os.path.join(data_dir, "private_allow.txt")
+    if os.path.exists(path):
+        with open(path) as f:
+            allow = {ln.strip() for ln in f if ln.strip() and not ln.lstrip().startswith("#")}
+    return {t for t in terms if len(t) >= 3 and t not in allow}
 
 
 def git(*args):

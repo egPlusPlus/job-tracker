@@ -17,3 +17,4 @@ ops/logs/
 /data/
 messages.json
 .env
+.claude/settings.local.json
