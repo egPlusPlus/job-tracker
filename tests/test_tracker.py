@@ -375,6 +375,15 @@ class RepoChecks(unittest.TestCase):
         self.assertEqual(len(bad), 4, bad)
         self.assertEqual(check([("example/prefs.json", "{}"), ("a.py", "initech-sdk and Initechs")], {"Initech"}), [])
 
+    def test_allow_list_exempts_common_words(self):
+        from tools import check_private
+        with tempfile.TemporaryDirectory() as d:
+            with open(os.path.join(d, "private_terms.txt"), "w") as f:
+                f.write("Initech\nCompose\n")
+            with open(os.path.join(d, "private_allow.txt"), "w") as f:
+                f.write("# tool names\nCompose\n")
+            self.assertEqual(check_private.private_terms(d), {"Initech"})
+
     def test_repo_has_no_personal_data(self):
         """Nothing tracked by git names you or a company you applied to (terms come from your data folder)."""
         from tools import check_private

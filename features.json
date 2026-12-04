@@ -1,0 +1,614 @@
+[
+ {
+  "id": "scrape-01",
+  "behavior": "Each run stores every posting on a watched board whose title and location pass the filters, and nothing else",
+  "parts": [
+   "scraper",
+   "db"
+  ],
+  "test_level": "integration",
+  "verify": "python3 -m unittest tests.test_tracker.ScrapeChecks.test_filters_and_coverage",
+  "depends_on": [],
+  "touches_ui": false,
+  "risky": false,
+  "status": "merged",
+  "pr": null
+ },
+ {
+  "id": "scrape-02",
+  "behavior": "A second run with no board changes adds no rows and closes nothing",
+  "parts": [
+   "scraper",
+   "db"
+  ],
+  "test_level": "integration",
+  "verify": "python3 -m unittest tests.test_tracker.ScrapeChecks.test_second_run_adds_nothing",
+  "depends_on": [],
+  "touches_ui": false,
+  "risky": false,
+  "status": "merged",
+  "pr": null
+ },
+ {
+  "id": "scrape-03",
+  "behavior": "A posting re-titled on its board updates the same row instead of creating a new job",
+  "parts": [
+   "scraper",
+   "db"
+  ],
+  "test_level": "integration",
+  "verify": "python3 -m unittest tests.test_tracker.ScrapeChecks.test_repost_with_new_title_updates_in_place",
+  "depends_on": [],
+  "touches_ui": false,
+  "risky": false,
+  "status": "merged",
+  "pr": null
+ },
+ {
+  "id": "scrape-04",
+  "behavior": "A job missing from a board that was read is marked closed, and reopens if it comes back",
+  "parts": [
+   "scraper",
+   "db"
+  ],
+  "test_level": "integration",
+  "verify": "python3 -m unittest tests.test_tracker.ScrapeChecks.test_vanished_job_closes_and_reopens",
+  "depends_on": [],
+  "touches_ui": false,
+  "risky": false,
+  "status": "merged",
+  "pr": null
+ },
+ {
+  "id": "scrape-05",
+  "behavior": "A board that fails to load closes none of its jobs and is reported as an error",
+  "parts": [
+   "scraper"
+  ],
+  "test_level": "integration",
+  "verify": "python3 -m unittest tests.test_tracker.ScrapeChecks.test_failed_board_closes_nothing",
+  "depends_on": [],
+  "touches_ui": false,
+  "risky": false,
+  "status": "merged",
+  "pr": null
+ },
+ {
+  "id": "scrape-06",
+  "behavior": "The board check runs every hour in the background and survives reboots",
+  "parts": [
+   "scraper"
+  ],
+  "test_level": "e2e",
+  "verify": null,
+  "depends_on": [],
+  "touches_ui": false,
+  "risky": false,
+  "status": "merged",
+  "pr": null
+ },
+ {
+  "id": "score-01",
+  "behavior": "Yearly pay ranges are parsed from listing text; hourly or implausible numbers are ignored",
+  "parts": [
+   "scraper"
+  ],
+  "test_level": "unit",
+  "verify": "python3 -m unittest tests.test_tracker.PayAndScore.test_parse_pay",
+  "depends_on": [],
+  "touches_ui": false,
+  "risky": false,
+  "status": "merged",
+  "pr": null
+ },
+ {
+  "id": "score-02",
+  "behavior": "Every job gets a 0-100 fit score with the reasons behind it, and jobs paying below the floor score low",
+  "parts": [
+   "scraper"
+  ],
+  "test_level": "unit",
+  "verify": "python3 -m unittest tests.test_tracker.PayAndScore.test_score_reasons",
+  "depends_on": [],
+  "touches_ui": false,
+  "risky": false,
+  "status": "merged",
+  "pr": null
+ },
+ {
+  "id": "web-01",
+  "behavior": "To apply lists open jobs at or above the score bar, hiding senior titles and pay below the floor",
+  "parts": [
+   "web"
+  ],
+  "test_level": "integration",
+  "verify": "python3 -m unittest tests.test_tracker.ScrapeChecks.test_to_apply_rules",
+  "depends_on": [],
+  "touches_ui": true,
+  "risky": false,
+  "status": "merged",
+  "pr": null
+ },
+ {
+  "id": "web-02",
+  "behavior": "To apply is ordered by posting date, newest first",
+  "parts": [
+   "web"
+  ],
+  "test_level": "integration",
+  "verify": "python3 -m unittest tests.test_tracker.ScrapeChecks.test_to_apply_newest_first",
+  "depends_on": [],
+  "touches_ui": true,
+  "risky": false,
+  "status": "merged",
+  "pr": null
+ },
+ {
+  "id": "web-03",
+  "behavior": "New shows postings first seen in the last 48 hours, excluding the first run's baseline",
+  "parts": [
+   "web"
+  ],
+  "test_level": "integration",
+  "verify": "python3 -m unittest tests.test_tracker.ScrapeChecks.test_new_posting_shows_in_new_tab_after_one_run",
+  "depends_on": [],
+  "touches_ui": true,
+  "risky": false,
+  "status": "merged",
+  "pr": null
+ },
+ {
+  "id": "web-04",
+  "behavior": "The page can be filtered by date posted and sorted by newest posted or best fit",
+  "parts": [
+   "web"
+  ],
+  "test_level": "e2e",
+  "verify": null,
+  "depends_on": [],
+  "touches_ui": true,
+  "risky": false,
+  "status": "merged",
+  "pr": null
+ },
+ {
+  "id": "web-05",
+  "behavior": "Search, location, date and sort choices survive a page reload",
+  "parts": [
+   "web"
+  ],
+  "test_level": "e2e",
+  "verify": null,
+  "depends_on": [],
+  "touches_ui": true,
+  "risky": false,
+  "status": "merged",
+  "pr": null
+ },
+ {
+  "id": "web-06",
+  "behavior": "Cards show how many applications were sent to the company and the date of the latest",
+  "parts": [
+   "web"
+  ],
+  "test_level": "integration",
+  "verify": "python3 -m unittest tests.test_tracker.WebChecks.test_applied_count_and_last_date",
+  "depends_on": [],
+  "touches_ui": true,
+  "risky": false,
+  "status": "merged",
+  "pr": null
+ },
+ {
+  "id": "web-07",
+  "behavior": "Clicking a company name opens a page with all its open positions and the user's applications there",
+  "parts": [
+   "web"
+  ],
+  "test_level": "integration",
+  "verify": "python3 -m unittest tests.test_tracker.WebChecks.test_company_page",
+  "depends_on": [],
+  "touches_ui": true,
+  "risky": false,
+  "status": "merged",
+  "pr": null
+ },
+ {
+  "id": "web-08",
+  "behavior": "Status changes from the page are saved only with the page's own header",
+  "parts": [
+   "web"
+  ],
+  "test_level": "integration",
+  "verify": "python3 -m unittest tests.test_tracker.WebChecks.test_status_change_needs_header",
+  "depends_on": [],
+  "touches_ui": true,
+  "risky": false,
+  "status": "merged",
+  "pr": null
+ },
+ {
+  "id": "web-09",
+  "behavior": "The page answers only on 127.0.0.1 and refuses foreign Host headers",
+  "parts": [
+   "web"
+  ],
+  "test_level": "integration",
+  "verify": "python3 -m unittest tests.test_tracker.WebChecks.test_listens_on_localhost_only tests.test_tracker.WebChecks.test_rejects_foreign_host_header",
+  "depends_on": [],
+  "touches_ui": false,
+  "risky": false,
+  "status": "merged",
+  "pr": null
+ },
+ {
+  "id": "web-10",
+  "behavior": "To apply renders in under 500 ms with 5,000 jobs stored",
+  "parts": [
+   "web",
+   "db"
+  ],
+  "test_level": "integration",
+  "verify": "python3 -m unittest tests.test_tracker.WebChecks.test_page_fast_with_5000_jobs",
+  "depends_on": [],
+  "touches_ui": false,
+  "risky": false,
+  "status": "merged",
+  "pr": null
+ },
+ {
+  "id": "link-01",
+  "behavior": "A pasted Greenhouse, Ashby, Lever, Workday or career-page link fills in company, title, location, pay and posted date",
+  "parts": [
+   "link",
+   "db"
+  ],
+  "test_level": "integration",
+  "verify": "python3 -m unittest tests.test_tracker.LinkChecks.test_greenhouse_link_fills_details tests.test_tracker.LinkChecks.test_ashby_workday_and_career_page",
+  "depends_on": [],
+  "touches_ui": false,
+  "risky": true,
+  "status": "merged",
+  "pr": null
+ },
+ {
+  "id": "link-02",
+  "behavior": "Pasting a link to a job already tracked updates that job instead of duplicating it",
+  "parts": [
+   "link",
+   "db"
+  ],
+  "test_level": "integration",
+  "verify": "python3 -m unittest tests.test_tracker.LinkChecks.test_known_job_is_updated_not_duplicated",
+  "depends_on": [],
+  "touches_ui": false,
+  "risky": true,
+  "status": "merged",
+  "pr": null
+ },
+ {
+  "id": "link-03",
+  "behavior": "Pasting a link merges an email-only application for the same role, keeping its status history",
+  "parts": [
+   "link",
+   "db"
+  ],
+  "test_level": "integration",
+  "verify": "python3 -m unittest tests.test_tracker.LinkChecks.test_merges_email_only_application",
+  "depends_on": [],
+  "touches_ui": false,
+  "risky": true,
+  "status": "merged",
+  "pr": null
+ },
+ {
+  "id": "link-04",
+  "behavior": "LinkedIn links and links to local or private addresses are refused",
+  "parts": [
+   "link"
+  ],
+  "test_level": "unit",
+  "verify": "python3 -m unittest tests.test_tracker.LinkChecks.test_refuses_linkedin_and_local_addresses",
+  "depends_on": [],
+  "touches_ui": false,
+  "risky": true,
+  "status": "merged",
+  "pr": null
+ },
+ {
+  "id": "link-05",
+  "behavior": "The page's link box adds a job through /api/add and opens its company page",
+  "parts": [
+   "web",
+   "link"
+  ],
+  "test_level": "integration",
+  "verify": "python3 -m unittest tests.test_tracker.WebChecks.test_add_endpoint",
+  "depends_on": [],
+  "touches_ui": true,
+  "risky": true,
+  "status": "merged",
+  "pr": null
+ },
+ {
+  "id": "link-06",
+  "behavior": "An unreadable posting is still saved with its link and the chosen status",
+  "parts": [
+   "link"
+  ],
+  "test_level": "integration",
+  "verify": "python3 -m unittest tests.test_tracker.LinkChecks.test_unreadable_posting_still_saved",
+  "depends_on": [],
+  "touches_ui": false,
+  "risky": true,
+  "status": "merged",
+  "pr": null
+ },
+ {
+  "id": "email-01",
+  "behavior": "Job emails are labeled applied, rejected, closed, assessment, next step, incomplete or ignore, with company and deadline",
+  "parts": [
+   "emails"
+  ],
+  "test_level": "unit",
+  "verify": "python3 -m unittest tests.test_tracker.EmailChecks.test_sample_emails",
+  "depends_on": [],
+  "touches_ui": false,
+  "risky": true,
+  "status": "merged",
+  "pr": null
+ },
+ {
+  "id": "email-02",
+  "behavior": "Applying emails is idempotent, and an older email never overrides a newer status",
+  "parts": [
+   "emails",
+   "db"
+  ],
+  "test_level": "integration",
+  "verify": "python3 -m unittest tests.test_tracker.EmailChecks.test_sample_ingest",
+  "depends_on": [],
+  "touches_ui": false,
+  "risky": true,
+  "status": "merged",
+  "pr": null
+ },
+ {
+  "id": "email-03",
+  "behavior": "Emails sent as <company>@myworkday.com name the company from the body, not the job title",
+  "parts": [
+   "emails"
+  ],
+  "test_level": "unit",
+  "verify": "python3 -m unittest tests.test_tracker.EmailChecks.test_workday_sender_names_the_company",
+  "depends_on": [],
+  "touches_ui": false,
+  "risky": true,
+  "status": "merged",
+  "pr": null
+ },
+ {
+  "id": "email-04",
+  "behavior": "A confirmation for a new role never lands on an earlier, finished application",
+  "parts": [
+   "emails",
+   "db"
+  ],
+  "test_level": "integration",
+  "verify": "python3 -m unittest tests.test_tracker.EmailChecks.test_new_application_after_old_one_closed",
+  "depends_on": [],
+  "touches_ui": false,
+  "risky": true,
+  "status": "merged",
+  "pr": null
+ },
+ {
+  "id": "email-05",
+  "behavior": "Importing applications.csv records the real applied date and is safe to repeat",
+  "parts": [
+   "scraper",
+   "db"
+  ],
+  "test_level": "integration",
+  "verify": "python3 -m unittest tests.test_tracker.SeedChecks.test_seed_logs_applied_date",
+  "depends_on": [],
+  "touches_ui": false,
+  "risky": true,
+  "status": "merged",
+  "pr": null
+ },
+ {
+  "id": "privacy-01",
+  "behavior": "Commits containing data files, private terms or applied-to company names are blocked",
+  "parts": [
+   "guard"
+  ],
+  "test_level": "unit",
+  "verify": "python3 -m unittest tests.test_tracker.RepoChecks.test_guard_blocks_data_files_and_terms tests.test_tracker.RepoChecks.test_repo_has_no_personal_data",
+  "depends_on": [],
+  "touches_ui": false,
+  "risky": true,
+  "status": "merged",
+  "pr": null
+ },
+ {
+  "id": "privacy-02",
+  "behavior": "Preferences, watchlist and database are read from the data folder, falling back to example/ on a fresh clone",
+  "parts": [
+   "scraper",
+   "web",
+   "db"
+  ],
+  "test_level": "integration",
+  "verify": null,
+  "depends_on": [],
+  "touches_ui": false,
+  "risky": true,
+  "status": "merged",
+  "pr": null
+ },
+ {
+  "id": "email-06",
+  "behavior": "New job emails are synced on a schedule without the user asking, read-only",
+  "parts": [
+   "emails"
+  ],
+  "test_level": "e2e",
+  "verify": null,
+  "depends_on": [
+   "email-02"
+  ],
+  "touches_ui": false,
+  "risky": true,
+  "status": "not_started",
+  "pr": null
+ },
+ {
+  "id": "web-12",
+  "behavior": "Every job card shows its source: the company's own careers system (e.g. Greenhouse, Workday, its career site) or a job site such as Built In; a pasted job-site link is matched to the company's own posting, which is tracked with full details and labeled 'found via <site>'",
+  "parts": [
+   "web",
+   "link",
+   "db"
+  ],
+  "test_level": "integration",
+  "verify": null,
+  "depends_on": [
+   "link-01"
+  ],
+  "touches_ui": true,
+  "risky": true,
+  "status": "not_started",
+  "pr": null
+ },
+ {
+  "id": "ci-01",
+  "behavior": "Every PR runs the tests, the privacy guard's file-name check and a secret scan (gitleaks) in GitHub Actions, and main requires them to pass",
+  "parts": [
+   "guard"
+  ],
+  "test_level": "e2e",
+  "verify": null,
+  "depends_on": [],
+  "touches_ui": false,
+  "risky": false,
+  "status": "not_started",
+  "pr": null
+ },
+ {
+  "id": "ci-02",
+  "behavior": "Ruff (lint) and Pyright (types) run clean locally and in CI, as development-only tools",
+  "parts": [
+   "scraper",
+   "web",
+   "emails",
+   "link"
+  ],
+  "test_level": "unit",
+  "verify": null,
+  "depends_on": [
+   "ci-01"
+  ],
+  "touches_ui": false,
+  "risky": false,
+  "status": "not_started",
+  "pr": null
+ },
+ {
+  "id": "infra-01",
+  "behavior": "./init.sh takes a fresh clone to a running page: checks Python, creates the data folder from example/, runs the tests, starts the page; .env.example lists every setting",
+  "parts": [
+   "web",
+   "db"
+  ],
+  "test_level": "e2e",
+  "verify": null,
+  "depends_on": [],
+  "touches_ui": false,
+  "risky": false,
+  "status": "not_started",
+  "pr": null
+ },
+ {
+  "id": "test-01",
+  "behavior": "The date filter, sort and saved filters (web-04, web-05), the data-folder fallback (privacy-02) and the launchd install (scrape-06) each have a test that proves them",
+  "parts": [
+   "web",
+   "scraper",
+   "db"
+  ],
+  "test_level": "e2e",
+  "verify": null,
+  "depends_on": [
+   "infra-01"
+  ],
+  "touches_ui": true,
+  "risky": false,
+  "status": "not_started",
+  "pr": null
+ },
+ {
+  "id": "obs-01",
+  "behavior": "Hourly runs and page requests send OpenTelemetry traces to a local Grafana stack, and a trace check script finds the trace for a scrape run",
+  "parts": [
+   "scraper",
+   "web"
+  ],
+  "test_level": "e2e",
+  "verify": null,
+  "depends_on": [
+   "infra-01"
+  ],
+  "touches_ui": false,
+  "risky": false,
+  "status": "not_started",
+  "pr": null
+ },
+ {
+  "id": "score-03",
+  "behavior": "The fit score agrees with about 50 jobs the user labeled good or bad, to an agreed bar (labels kept in the data folder)",
+  "parts": [
+   "scraper"
+  ],
+  "test_level": "integration",
+  "verify": null,
+  "depends_on": [
+   "score-02"
+  ],
+  "touches_ui": false,
+  "risky": false,
+  "status": "not_started",
+  "pr": null
+ },
+ {
+  "id": "web-11",
+  "behavior": "Applications whose role is unknown show a prompt on their card to paste the posting link",
+  "parts": [
+   "web",
+   "link"
+  ],
+  "test_level": "integration",
+  "verify": null,
+  "depends_on": [
+   "link-05"
+  ],
+  "touches_ui": true,
+  "risky": true,
+  "status": "not_started",
+  "pr": null
+ },
+ {
+  "id": "watch-01",
+  "behavior": "Startups hiring from the monthly HN 'Who is hiring' thread are suggested for the watchlist",
+  "parts": [
+   "scraper"
+  ],
+  "test_level": "integration",
+  "verify": null,
+  "depends_on": [],
+  "touches_ui": false,
+  "risky": false,
+  "status": "not_started",
+  "pr": null
+ }
+]

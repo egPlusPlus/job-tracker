@@ -1,0 +1,48 @@
+[
+ {
+  "id": "bug-001",
+  "title": "Adding a Workday link fails without details when Workday rate-limits (HTTP 429)",
+  "expected": "Details filled in, or a retry after a short wait",
+  "saw": "HTTP 429 Too Many Requests; the job would be saved as '(role unknown)'",
+  "repro": "Query one Workday tenant several times in a minute, then paste a link from it",
+  "severity": "low",
+  "parts": [
+   "link"
+  ],
+  "found_by": "catch-up",
+  "regression_test": null,
+  "status": "open",
+  "pr": null
+ },
+ {
+  "id": "bug-002",
+  "title": "Company name variants split application counts and company pages",
+  "expected": "'Acme' and 'Acme Inc' count as one company",
+  "saw": "Names are matched exactly (ignoring case), so an email spelling differs from the board's and counts split",
+  "repro": "Ingest an email naming 'Acme Inc' for a company whose board calls it 'Acme'",
+  "severity": "low",
+  "parts": [
+   "emails",
+   "web"
+  ],
+  "found_by": "catch-up",
+  "regression_test": null,
+  "status": "open",
+  "pr": null
+ },
+ {
+  "id": "bug-003",
+  "title": "Career pages without JobPosting data give only a page title and a guessed company",
+  "expected": "Company, title and location filled in, or a clear 'details not found' on the card",
+  "saw": "Title from <title>/og:title, company from the site name; location and pay empty",
+  "repro": "Paste a careers link whose page has no schema.org JobPosting script",
+  "severity": "low",
+  "parts": [
+   "link"
+  ],
+  "found_by": "catch-up",
+  "regression_test": null,
+  "status": "open",
+  "pr": null
+ }
+]
