@@ -19,11 +19,11 @@ from .scrape import tracked_row, words
 
 R = lambda *p: re.compile("|".join(p), re.I)  # noqa: E731
 
-REJECTED = R(r"not to move forward", r"not be moving forward", r"won'?t be (?:moving|progressing)", r"will not be (?:moving|progressing)",
+REJECTED = R(r"not to move forward", r"(?:decision|decided) (?:not to|to not) move forward", r"not be moving forward", r"won'?t be (?:moving|progressing)", r"will not be (?:moving|progressing)",
              r"(?:pursue|move forward with|moved forward with|moving forward with|proceed with|decided to go with) (?:other|another) candidate",
              r"move forward with candidates whose", r"going in a direction", r"unable to offer you", r"not (?:been )?selected",
              r"regret to inform", r"decided not to proceed", r"not a match")
-CLOSED = R(r"(?:position|role|job|requisition) (?:is|has been) (?:no longer available|closed|filled|cancell?ed)", r"no longer available",
+CLOSED = R(r"(?:position|role|job|requisition) (?:is|has (?:now )?been) (?:no longer available|closed|filled|cancell?ed)", r"no longer available",
            r"assessments? (?:have|has) expired", r"application is no longer active", r"no longer (?:open|accepting)")
 ASSESSMENT = R(r"\bassessments?\b.{0,120}\b(?:invit|complete|expire|access)", r"\b(?:invit|complete)\w*\b.{0,120}\b(?:assessment|hackerrank|codesignal|codility|coding challenge|take[- ]home|talent intake)",
                r"online (?:talent )?intake", r"hackerrank|codesignal|codility")
@@ -34,7 +34,7 @@ NEXT_STEP = R(r"\b(?:schedule|book|grab|pick|select|find)\b (?:a |your |some )?(
               r"complete (?:the |a |this |our )?(?:brief |short |candidate )?(?:questionnaire|form)\b", r"(?:need|collecting|request) (?:some )?additional information")
 INCOMPLETE = R(r"haven'?t (?:yet )?completed", r"complete your (?:\w+ )?(?:job )?application", r"finish your application", r"started your application")
 APPLIED = R(r"thank(?:s| you) for (?:your )?(?:applying|application|submitting)", r"received your application", r"application (?:has been )?received",
-            r"officially applied", r"by applying", r"we'?ve received", r"application (?:was )?submitted", r"we received your application")
+            r"officially applied", r"by applying", r"^your application for ", r"time you took to apply", r"reviewing (?:each|your) application", r"we'?ve received", r"application (?:was )?submitted", r"we received your application")
 IGNORE = R(r"demographic survey", r"job alert", r"new jobs? (?:for you|matching)", r"talent (?:network|community) newsletter")
 
 ORDER = [("ignore", IGNORE), ("rejected", REJECTED), ("closed", CLOSED), ("assessment", ASSESSMENT), ("next_step", NEXT_STEP),
@@ -51,7 +51,9 @@ def classify(msg):
     """Label for one message: rejected, closed, assessment, next_step, incomplete, applied or ignore."""
     subj, body = clean(msg.get("subject")), clean(msg.get("body"))[:4000]
     text = subj + " \n " + body
-    for label, pat in ORDER:
+    if IGNORE.search(subj):
+        return "ignore"  # decided on the subject only: footers mention "job alerts" too
+    for label, pat in ORDER[1:]:
         # Confirmations often say "next steps" or "interview" in passing; rejections and closures are decided on the body.
         if pat.search(text):
             if label == "next_step" and APPLIED.search(subj) and not NEXT_STEP.search(subj):
@@ -106,7 +108,7 @@ ROLE_PATTERNS = [re.compile(p, re.I) for p in (
     r"application to (?:the )?(.+?)(?: - J?R-\d+| Position| role|$)",
     r"applying to [^-]+ - (.+)$",
     r"(?:applied|apply|applying) for (?:the )?(.+?) (?:role|position|opening)",
-    r"application for (?:the )?(.+?)(?: - R-\d+| Position| role|$)",
+    r"application for (?:the )?(.+?)(?: - R-\d+| Position| role| received\b|$)",
     r"application to (.+?) at ",
     r"\| (?:initial intake instructions \| )?(.+)$",
 )]
@@ -168,6 +170,7 @@ def role_of(msg):
                 role = re.sub(r"\s+at\s+[A-Z][\w.&' ]+$", "", role)
                 role = re.sub(r"^application (?:received|submitted)\s*-\s*", "", role, flags=re.I)
                 role = re.sub(r"\s+(?:role|position|opening)$", "", role, flags=re.I)
+                role = role.split(" | ")[-1]  # "Acme! | Software Engineer" -> "Software Engineer"
                 if 4 <= len(role) <= 90 and re.search(r"engineer|developer|sde|swe|software", role, re.I):
                     return role
     return None
