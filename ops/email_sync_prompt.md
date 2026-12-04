@@ -8,9 +8,12 @@ Prompt for a scheduled Claude task (Claude desktop app, with the Gmail connector
 You are syncing job-search emails into the job tracker at `<REPO>` (the job-hunt repo).
 Read Gmail only: never reply, send, draft, label, archive or delete anything.
 
-1. Run `cd <REPO> && python3 -m tracker.emails --last`. Call the result LAST (an ISO date).
-2. Search Gmail (search_threads, pageSize 50, follow nextPageToken) with:
-   `after:<LAST minus 2 days, YYYY/MM/DD> (from:(ashbyhq.com OR greenhouse-mail.io OR greenhouse.io OR lever.co OR myworkday.com OR icims.com OR gem.com OR workablemail.com OR hackerrank.com OR codesignal.com OR hrapply.com OR amazon.jobs) OR subject:(application OR applying OR applied OR interview OR assessment OR candidate OR "next steps" OR offer OR recruiter))`
+1. Run `cd <REPO> && python3 -m tracker.emails --windows`. It prints one `AFTER BEFORE` date pair per line, covering
+   two days before the newest ingested email through today, at most 7 days each.
+2. For each pair, search Gmail (search_threads, pageSize 50, view THREAD_VIEW_METADATA_ONLY) with:
+   `after:<AFTER> before:<BEFORE> (from:(ashbyhq.com OR greenhouse-mail.io OR greenhouse.io OR lever.co OR myworkday.com OR icims.com OR gem.com OR workablemail.com OR hackerrank.com OR codesignal.com OR hrapply.com OR amazon.jobs) OR subject:(application OR applying OR applied OR interview OR assessment OR candidate OR "next steps" OR offer OR recruiter))`
+   The connector returns at most 50 threads and no next page. If a search returns 50 threads, split that window in
+   half and search each half again, until every search returns fewer than 50.
 3. Collect every message id from the results and run `python3 -m tracker.emails --unseen <comma-separated ids>`.
    Only the printed ids need reading. If none, stop and say "No new job emails."
 4. For each unseen message, get_thread (PLAIN_TEXT) and write one JSON object per message to a temporary file

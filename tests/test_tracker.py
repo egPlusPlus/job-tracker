@@ -1,3 +1,4 @@
+import datetime as dt
 """Pass-bar checks for the tracker. Run: python3 -m unittest -v   (offline; no network, no real database)"""
 import copy
 import json
@@ -194,6 +195,45 @@ def evaluate(msgs, known):
 
 class EmailChecks(TempDB):
     """Made-up emails (committed) so the rules stay tested without anyone's inbox."""
+
+    def test_search_windows_cover_every_day(self):
+        # The Gmail connector returns at most 50 threads and no next page, so the sync searches short windows.
+        w = emails.windows("2026-10-19T16:10:40+00:00", "2026-11-30", days=7)
+        self.assertEqual(w[0][0], "2026/10/17")  # two days of overlap before the last ingested email
+        self.assertEqual(w[-1][1], "2026/12/01")  # before: is exclusive, so the last window includes today
+        for (a, b), (c, _) in zip(w, w[1:]):
+            self.assertEqual(b, c)  # no gaps between windows
+        for a, b in w:
+            span = (dt.date(*map(int, b.split("/"))) - dt.date(*map(int, a.split("/")))).days
+            self.assertTrue(1 <= span <= 7)
+        self.assertEqual(emails.windows("2026-11-30", "2026-11-30"), [("2026/11/28", "2026/12/01")])
+
+    def test_company_sender_confirmation(self):
+        m = {"message_id": "c1", "thread_id": "c1", "date": "2026-11-25T23:45:07Z", "sender": "no-reply@brightpath.com",
+             "sender_name": "", "subject": "Thank you for applying to Brightpath",
+             "body": "Thank you for applying to Brightpath's Software Engineer, Data Platform position! We've received your application."}
+        self.assertEqual(emails.classify(m), "applied")
+        self.assertEqual(emails.company_of(m, {}), "Brightpath")
+
+    def test_backfill_wordings(self):
+        def msg(subject, body, sender="no-reply@us.greenhouse-mail.io"):
+            return {"message_id": "w", "thread_id": "w", "date": "2026-11-10T00:00:00Z", "sender": sender,
+                    "sender_name": "", "subject": subject, "body": body}
+        cases = [
+            ("rejected", msg("Important information about your application to Brightpath",
+                             "after careful consideration, we've made the decision to not move forward with the interview process at this time.")),
+            ("rejected", msg("Thanks for Considering Globex", "Thank you for your interest in the Software Engineer (Req. 2024295). We regret to inform you "
+                             "that we won't be moving forward with you. On your profile you can manage your Job Alerts.", "globex@myworkday.com")),
+            ("closed", msg("Thank you for your interest in Initech Group", "Thank you for taking the time to apply for the Software Development "
+                           "Engineer III role. We appreciate the effort you put into your application, but this role has now been closed.")),
+            ("applied", msg("Your application for Software Engineer II, Ads at Brightpath", "We appreciate the time you took to apply for a role "
+                            "with us. We are carefully reviewing each application.")),
+        ]
+        for want, m in cases:
+            self.assertEqual(emails.classify(m), want, m["subject"])
+        self.assertEqual(emails.role_of(msg("Application for Software Engineer II, Freight Technology received by Team Brightpath!", "")),
+                         "Software Engineer II, Freight Technology")
+        self.assertEqual(emails.role_of(msg("We've received your application to Brightpath! | Software Engineer", "")), "Software Engineer")
 
     def test_sample_emails(self):
         msgs = load(SAMPLE)
