@@ -3,6 +3,7 @@
 Usage: python3 -m tracker.emails messages.json
        python3 -m tracker.emails --last              (date of the newest email already ingested)
        python3 -m tracker.emails --unseen id1,id2    (which message ids are new)
+       python3 -m tracker.emails --windows [SINCE]   (Gmail date windows to search, one per line)
 messages.json is a list of {message_id, thread_id, date (ISO), sender, sender_name, subject, body}.
 The Gmail read happens elsewhere (ops/email_sync_prompt.md); this file only classifies and applies, so it can be tested.
 Re-running with the same messages changes nothing.
@@ -251,10 +252,30 @@ def ingest(conn, messages):
     return {"processed": len(messages) - skipped, "already_seen": skipped, "changes": changes}
 
 
+def windows(since, until=None, days=7):
+    """Date windows (after, before) for Gmail, starting two days before `since` and ending with today included.
+
+    The Gmail connector returns at most 50 threads per search and no next page, so one wide search silently
+    drops older emails. Short windows keep each search under the cap.
+    """
+    start = dt.date.fromisoformat(since[:10]) - dt.timedelta(days=2)
+    end = dt.date.fromisoformat((until or dt.date.today().isoformat())[:10]) + dt.timedelta(days=1)
+    out, a = [], start
+    while a < end:
+        b = min(a + dt.timedelta(days=days), end)
+        out.append((a.strftime("%Y/%m/%d"), b.strftime("%Y/%m/%d")))
+        a = b
+    return out
+
+
 def main(argv):
     conn = db.connect()
     if argv and argv[0] == "--last":  # newest email already ingested, for the next Gmail query
         print(conn.execute("SELECT MAX(date) FROM emails").fetchone()[0] or "2026-10-01")
+        return 0
+    if argv and argv[0] == "--windows":  # one "after before" pair per line, newest last
+        since = argv[1] if len(argv) > 1 else conn.execute("SELECT MAX(date) FROM emails").fetchone()[0] or "2026-10-01"
+        print("\n".join(f"{a} {b}" for a, b in windows(since)))
         return 0
     if argv and argv[0] == "--unseen":  # which of these message ids still need reading
         ids = [i for i in argv[1].split(",") if i]

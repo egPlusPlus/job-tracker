@@ -1,3 +1,4 @@
+import datetime as dt
 """Pass-bar checks for the tracker. Run: python3 -m unittest -v   (offline; no network, no real database)"""
 import copy
 import json
@@ -194,6 +195,25 @@ def evaluate(msgs, known):
 
 class EmailChecks(TempDB):
     """Made-up emails (committed) so the rules stay tested without anyone's inbox."""
+
+    def test_search_windows_cover_every_day(self):
+        # The Gmail connector returns at most 50 threads and no next page, so the sync searches short windows.
+        w = emails.windows("2026-10-19T16:10:40+00:00", "2026-11-30", days=7)
+        self.assertEqual(w[0][0], "2026/10/17")  # two days of overlap before the last ingested email
+        self.assertEqual(w[-1][1], "2026/12/01")  # before: is exclusive, so the last window includes today
+        for (a, b), (c, _) in zip(w, w[1:]):
+            self.assertEqual(b, c)  # no gaps between windows
+        for a, b in w:
+            span = (dt.date(*map(int, b.split("/"))) - dt.date(*map(int, a.split("/")))).days
+            self.assertTrue(1 <= span <= 7)
+        self.assertEqual(emails.windows("2026-11-30", "2026-11-30"), [("2026/11/28", "2026/12/01")])
+
+    def test_company_sender_confirmation(self):
+        m = {"message_id": "c1", "thread_id": "c1", "date": "2026-11-25T23:45:07Z", "sender": "no-reply@brightpath.com",
+             "sender_name": "", "subject": "Thank you for applying to Brightpath",
+             "body": "Thank you for applying to Brightpath's Software Engineer, Data Platform position! We've received your application."}
+        self.assertEqual(emails.classify(m), "applied")
+        self.assertEqual(emails.company_of(m, {}), "Brightpath")
 
     def test_sample_emails(self):
         msgs = load(SAMPLE)
