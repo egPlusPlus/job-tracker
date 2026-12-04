@@ -296,7 +296,11 @@ class WebChecks(TempDB):
         for tab, _ in web.TABS:
             code, body = self.req(f"/?tab={tab}")
             self.assertEqual(code, 200, tab)
-        self.assertIn("Software Engineer II, Backend", self.req("/?tab=apply")[1])
+        body = self.req("/?tab=apply")[1]
+        self.assertIn("Software Engineer II, Backend", body)
+        self.assertIn('id="posted"', body)  # date-posted filter
+        self.assertIn('<option value="recent">Newest posted</option>', body)
+        self.assertRegex(body, r'data-posted="\d{13}" data-score="\d+"')  # every board job carries its posting time
 
     def test_status_change_needs_header(self):
         jid = self.conn.execute("SELECT id FROM jobs LIMIT 1").fetchone()[0]

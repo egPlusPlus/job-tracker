@@ -49,7 +49,7 @@ def tab_query(tab):
     return "is_open=1 AND ats!='tracked' AND status IN ('new','shortlisted')", [], "score DESC, posted_at DESC"
 
 
-def fetch(conn, tab, limit=1500):
+def fetch(conn, tab, limit=5000):
     w, p, order = tab_query(tab)
     return [db.row_dict(r) for r in conn.execute(f"SELECT {COLS} FROM jobs WHERE {w} ORDER BY {order} LIMIT {int(limit)}", p)]
 
@@ -109,6 +109,14 @@ def short_loc(loc):
     return e(", ".join(keep[:3])) + (f' <span class="muted">+{more}</span>' if more > 0 else "")
 
 
+def posted_ms(iso):
+    """Posting time in epoch ms for the date filter; empty when the board gives no date."""
+    try:
+        return int(dt.datetime.fromisoformat(iso.replace("Z", "+00:00")).timestamp() * 1000) if iso else ""
+    except ValueError:
+        return ""
+
+
 def region_of(loc):
     return region(loc)[0]
 
@@ -139,7 +147,7 @@ def row(j, tab, rejected=None):
                  + f'<button data-id="{j["id"]}" data-s="applied">Applied</button><button data-id="{j["id"]}" data-s="skipped" class="ghost">Skip</button>')
     score = f'<div class="score s{min(9, j["score"] // 10)}" title="fit score">{j["score"]}</div>' if j["ats"] != "tracked" else '<div class="score tracked" title="from your applications">·</div>'
     search = e(f'{j["company"]} {j["title"]} {j["location"] or ""}'.lower())
-    return f'''<article class="job" data-q="{search}" data-region="{e(region_of(j["location"] or ""))}">
+    return f'''<article class="job" data-q="{search}" data-region="{e(region_of(j["location"] or ""))}" data-posted="{posted_ms(j["posted_at"])}" data-score="{j["score"] if j["ats"] != "tracked" else -1}">
   {score}
   <div class="main">
     <div class="top"><span class="company">{e(j["company"])}</span><span class="muted">{e(j["tier"] or "")}</span><span class="status st-{j["status"]}">{STATUS_LABEL[j["status"]]}</span>{closed}</div>
@@ -182,9 +190,17 @@ button:hover{border-color:var(--accent)}button:active{transform:translateY(1px)}
 """
 
 JS = """
-const q=document.getElementById('q'),rg=document.getElementById('region');
-function filt(){const t=q.value.toLowerCase().trim(),r=rg.value;let n=0;document.querySelectorAll('.job').forEach(a=>{const ok=(!t||a.dataset.q.includes(t))&&(!r||a.dataset.region===r);a.style.display=ok?'':'none';n+=ok});document.getElementById('shown').textContent=n}
-q.addEventListener('input',filt);rg.addEventListener('change',filt);
+const q=document.getElementById('q'),rg=document.getElementById('region'),pd=document.getElementById('posted'),so=document.getElementById('sort');
+const main=document.querySelector('main'),cards=[...document.querySelectorAll('.job')];
+function sortCards(){const k=so.value,by={recent:a=>+a.dataset.posted||0,fit:a=>+a.dataset.score};
+ const list=k?[...cards].sort((a,b)=>by[k](b)-by[k](a)||(+b.dataset.posted||0)-(+a.dataset.posted||0)):cards;list.forEach(a=>main.appendChild(a))}
+const KEEP='tracker-filters';
+function filt(){const t=q.value.toLowerCase().trim(),r=rg.value,h=+pd.value,since=h?Date.now()-h*3600e3:0;let n=0;
+ document.querySelectorAll('.job').forEach(a=>{const p=+a.dataset.posted;
+  const ok=(!t||a.dataset.q.includes(t))&&(!r||a.dataset.region===r)&&(!since||(p&&p>=since));a.style.display=ok?'':'none';n+=ok});
+ document.getElementById('shown').textContent=n;sessionStorage.setItem(KEEP,JSON.stringify({q:q.value,r:rg.value,p:pd.value,s:so.value}))}
+try{const k=JSON.parse(sessionStorage.getItem(KEEP)||'{}');q.value=k.q||'';rg.value=k.r||'';pd.value=k.p||'';so.value=k.s||''}catch(e){}
+q.addEventListener('input',filt);rg.addEventListener('change',filt);pd.addEventListener('change',filt);so.addEventListener('change',()=>{sortCards();filt()});sortCards();filt();
 async function setStatus(id,s,el){const card=el.closest('.job');card.classList.add('leaving');
  const r=await fetch('/api/status',{method:'POST',headers:{'Content-Type':'application/json','X-Tracker':'1'},body:JSON.stringify({id:+id,status:s})});
  if(r.ok){setTimeout(()=>location.reload(),150)}else{card.classList.remove('leaving');alert('Could not save: '+await r.text())}}
@@ -223,6 +239,8 @@ def page(conn, tab):
 <header><h1>Job tracker</h1><div class="health">{health(conn)}</div><nav>{nav}</nav></header>
 <div class="tools"><input id="q" type="search" placeholder="Filter by company, title or city" autocomplete="off">
 <select id="region"><option value="">Any location</option>{REGION_OPTIONS}<option value="remote">Remote only</option></select>
+<select id="posted" aria-label="date posted"><option value="">Posted any time</option><option value="24">Past 24 hours</option><option value="72">Past 3 days</option><option value="168">Past week</option><option value="336">Past 2 weeks</option><option value="720">Past month</option></select>
+<select id="sort" aria-label="sort"><option value="">Default order</option><option value="recent">Newest posted</option><option value="fit">Best fit</option></select>
 <span class="muted" style="align-self:center"><span id="shown">{len(jobs)}</span> shown</span></div>
 <main>{body}</main><script>{JS}</script></body></html>"""
 
