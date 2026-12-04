@@ -412,12 +412,23 @@ class GmailSyncChecks(TempDB):
     def test_claude_gets_only_read_tools(self):
         from tracker import gmail_sync as g
         argv = g.claude_argv("x")
-        self.assertEqual(argv[argv.index("--tools") + 1], "")  # no shell, no file access
+        self.assertNotIn("--tools", argv)  # `--tools ""` also hides the Gmail connector
+        self.assertEqual(argv[argv.index("--permission-mode") + 1], "dontAsk")  # anything not allowed below is refused
         allowed = argv[argv.index("--allowedTools") + 1].split(",")
-        self.assertEqual(sorted(a.rsplit("__", 1)[1] for a in allowed), ["get_thread", "search_threads"])
-        denied = argv[argv.index("--disallowedTools") + 1]
+        self.assertEqual(sorted(allowed), sorted(["ToolSearch", g.PREFIX + "get_thread", g.PREFIX + "search_threads"]))
+        denied = argv[argv.index("--disallowedTools") + 1].split(",")
+        for t in ("Bash", "Read", "Write", "Edit", "WebFetch", "WebSearch", "Task", "Agent"):
+            self.assertIn(t, denied)  # no shell, no files, no web, no subagents
         for t in ("send_message", "reply", "forward", "create_draft", "trash_thread", "label_message", "update_message_labels"):
             self.assertIn(g.PREFIX + t, denied)
+
+    def test_retries_when_gmail_tools_not_loaded_yet(self):
+        from tracker import gmail_sync as g
+        answers = [g.NO_TOOLS, '<invoke name="ToolSearch">\n<parameter name="query">gmail</parameter>\n</invoke>', '<json>["m1"]</json>']
+        self.assertEqual(list(g.list_ids([("2026/12/01", "2026/12/05")], lambda p: answers.pop(0))), ["m1"])
+        with self.assertRaises(g.SyncError) as ctx:
+            g.list_ids([("2026/12/01", "2026/12/05")], lambda p: g.NO_TOOLS)
+        self.assertIn("couldn't reach Gmail", str(ctx.exception))
 
     def test_sync_reads_only_unseen_messages(self):
         from tracker import gmail_sync as g
@@ -438,6 +449,22 @@ class GmailSyncChecks(TempDB):
         self.assertNotIn("\nold", asked[1])  # already-ingested messages are never read again
         self.assertEqual(self.conn.execute("SELECT label FROM emails WHERE message_id='n1'").fetchone()[0], "applied")
         self.assertIsNone(self.conn.execute("SELECT 1 FROM emails WHERE message_id='not-asked'").fetchone())
+
+    def test_reads_threads_by_thread_id_and_drops_unreadable(self):
+        from tracker import gmail_sync as g
+        asked = []
+
+        def ask(prompt):
+            asked.append(prompt)
+            if "Windows" in prompt:
+                return '<json>[["m2", "t1"], ["m3", "m3"]]</json>'
+            return ('<json>[{"message_id": "m2", "thread_id": "t1", "date": "2026-12-01T10:00:00Z", "sender": "no-reply@initech.com", '
+                    '"sender_name": "", "subject": "Thank you for applying to Initech", "body": ""}, '
+                    '{"message_id": "m3", "thread_id": "m3", "date": null, "sender": null, "subject": null, "body": null}]</json>')
+        res = g.sync(self.conn, ask=ask, since="2026-11-30")
+        self.assertIn("m2 t1", asked[1])  # the thread is opened by its own id, not the message id
+        self.assertEqual((res["found"], res["new"], res["processed"]), (2, 2, 1))
+        self.assertIsNone(self.conn.execute("SELECT 1 FROM emails WHERE message_id='m3'").fetchone())  # retried next sync
 
     def test_not_signed_in_is_explained(self):
         from tracker import gmail_sync as g
