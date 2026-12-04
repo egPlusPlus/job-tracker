@@ -169,7 +169,7 @@ def row(j, tab, rejected=None, history=None):
                  + f'<button data-id="{j["id"]}" data-s="applied">Applied</button><button data-id="{j["id"]}" data-s="skipped" class="ghost">Skip</button>')
     score = f'<div class="score s{min(9, j["score"] // 10)}" title="fit score">{j["score"]}</div>' if j["ats"] != "tracked" else '<div class="score tracked" title="from your applications">·</div>'
     search = e(f'{j["company"]} {j["title"]} {j["location"] or ""}'.lower())
-    return f'''<article class="job" data-q="{search}" data-region="{e(region_of(j["location"] or ""))}" data-posted="{posted_ms(j["posted_at"])}" data-score="{j["score"] if j["ats"] != "tracked" else -1}">
+    return f'''<article class="job" data-id="{j["id"]}" data-q="{search}" data-region="{e(region_of(j["location"] or ""))}" data-posted="{posted_ms(j["posted_at"])}" data-score="{j["score"] if j["ats"] != "tracked" else -1}">
   {score}
   <div class="main">
     <div class="top"><a class="company" href="/?company={quote(j["company"])}" title="All open positions at {e(j["company"])}">{e(j["company"])}</a><span class="muted">{e(j["tier"] or "")}</span><span class="status st-{j["status"]}">{STATUS_LABEL[j["status"]]}</span>{closed}</div>
@@ -188,7 +188,10 @@ CSS = """
 @media (prefers-color-scheme:dark){:root{--bg:#141416;--card:#1c1c1f;--ink:#ececef;--muted:#9a9aa1;--line:#2c2c31;--accent:#7aa2ff;--good:#4cc485;--warn:#f0a43a;--bad:#ff6b5e;--chip:#26262b}}
 *{box-sizing:border-box}body{margin:0;font:14px/1.45 -apple-system,BlinkMacSystemFont,"SF Pro Text",system-ui,sans-serif;background:var(--bg);color:var(--ink)}
 header{position:sticky;top:0;z-index:2;background:color-mix(in srgb,var(--bg) 88%,transparent);backdrop-filter:blur(12px);border-bottom:1px solid var(--line);padding:14px 24px 0}
-h1{font-size:17px;margin:0 0 2px;font-weight:650}.health{font-size:12px;color:var(--muted)}.health .warn{color:var(--warn);font-weight:600}
+h1{font-size:17px;margin:0 0 2px;font-weight:650}.bar{display:flex;justify-content:space-between;gap:16px;align-items:flex-start;flex-wrap:wrap}
+#add{display:flex;gap:6px;align-items:center;flex-wrap:wrap}#add input{width:min(360px,60vw)}#add input,#add select,#add button{font:inherit;font-size:13px;padding:6px 9px;border:1px solid var(--line);border-radius:8px;background:var(--card);color:var(--ink)}
+#add button{background:var(--accent);border-color:var(--accent);color:#fff;cursor:pointer}#add button:disabled{opacity:.5}#add-msg{font-size:12px;max-width:340px}.err{color:var(--bad)}
+.job.added{outline:2px solid var(--accent);outline-offset:2px}.health{font-size:12px;color:var(--muted)}.health .warn{color:var(--warn);font-weight:600}
 nav{display:flex;gap:2px;margin-top:10px;overflow-x:auto}nav a{padding:8px 12px;color:var(--muted);text-decoration:none;border-bottom:2px solid transparent;white-space:nowrap}
 nav a.on{color:var(--ink);border-color:var(--accent);font-weight:600}nav .n{display:inline-block;min-width:20px;margin-left:5px;padding:0 6px;border-radius:9px;background:var(--chip);font-size:11px;text-align:center}
 nav a.hot .n{background:var(--accent);color:#fff}
@@ -227,6 +230,15 @@ q.addEventListener('input',filt);rg.addEventListener('change',filt);pd.addEventL
 async function setStatus(id,s,el){const card=el.closest('.job');card.classList.add('leaving');
  const r=await fetch('/api/status',{method:'POST',headers:{'Content-Type':'application/json','X-Tracker':'1'},body:JSON.stringify({id:+id,status:s})});
  if(r.ok){setTimeout(()=>location.reload(),150)}else{card.classList.remove('leaving');alert('Could not save: '+await r.text())}}
+document.getElementById('add').addEventListener('submit',async ev=>{ev.preventDefault();
+ const f=ev.target,msg=document.getElementById('add-msg'),btn=f.querySelector('button');btn.disabled=true;msg.className='muted';msg.textContent='Reading the posting…';
+ try{const r=await fetch('/api/add',{method:'POST',headers:{'Content-Type':'application/json','X-Tracker':'1'},
+   body:JSON.stringify({url:document.getElementById('add-url').value,status:document.getElementById('add-status').value})});
+  const d=await r.json().catch(()=>({error:'Something went wrong.'}));
+  if(!r.ok){msg.className='err';msg.textContent=d.error;btn.disabled=false;return}
+  location.href='/?company='+encodeURIComponent(d.company)+'&added='+d.id}catch(e){msg.className='err';msg.textContent='Could not reach the tracker.';btn.disabled=false}});
+const added=new URLSearchParams(location.search).get('added');
+if(added){const a=document.querySelector('.job[data-id="'+added+'"]');if(a){a.classList.add('added');a.scrollIntoView({block:'center'})}}
 document.addEventListener('click',ev=>{const b=ev.target.closest('button[data-s]');if(b)setStatus(b.dataset.id,b.dataset.s,b)});
 document.addEventListener('change',ev=>{const s=ev.target.closest('select[data-id]');if(s)setStatus(s.dataset.id,s.value,s)});
 """
@@ -290,7 +302,10 @@ def layout(conn, tab, body, shown, title=None):
     nav = "".join(f'<a href="/?tab={k}" class="{"on" if k == tab else ""} {"hot" if k == "next" and n[k] else ""}">{v}<span class="n">{n[k]}</span></a>' for k, v in TABS)
     return f"""<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>{e(title + " · ") if title else ""}Job tracker</title><style>{CSS}</style></head><body>
-<header><h1>Job tracker</h1><div class="health">{health(conn)}</div><nav>{nav}</nav></header>
+<header><div class="bar"><div><h1>Job tracker</h1><div class="health">{health(conn)}</div></div>
+<form id="add"><input id="add-url" type="url" required placeholder="Paste a job link to add it" autocomplete="off">
+<select id="add-status" aria-label="status for the added job"><option value="applied">Applied</option><option value="shortlisted">Shortlisted</option></select>
+<button>Add</button><span id="add-msg" class="muted" role="status"></span></form></div><nav>{nav}</nav></header>
 <div class="tools"><input id="q" type="search" placeholder="Filter by company, title or city" autocomplete="off">
 <select id="region"><option value="">Any location</option>{REGION_OPTIONS}<option value="remote">Remote only</option></select>
 <select id="posted" aria-label="date posted"><option value="">Posted any time</option><option value="24">Past 24 hours</option><option value="72">Past 3 days</option><option value="168">Past week</option><option value="336">Past 2 weeks</option><option value="720">Past month</option></select>
@@ -301,6 +316,7 @@ def layout(conn, tab, body, shown, title=None):
 
 class Handler(BaseHTTPRequestHandler):
     db_path = None
+    add_link = None  # tests swap in an offline version
 
     def log_message(self, *a):
         pass
@@ -342,7 +358,10 @@ class Handler(BaseHTTPRequestHandler):
         # The custom header can't be sent cross-site without a CORS preflight we never answer, so other websites can't change data.
         if not self._host_ok() or self.headers.get("X-Tracker") != "1":
             return self._send(403, "forbidden")
-        if urlparse(self.path).path != "/api/status":
+        path = urlparse(self.path).path
+        if path == "/api/add":
+            return self._add()
+        if path != "/api/status":
             return self._send(404, "not found")
         try:
             body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))) or b"{}")
@@ -360,6 +379,25 @@ class Handler(BaseHTTPRequestHandler):
         finally:
             conn.close()
         return self._send(200, '{"ok":true}', "application/json")
+
+    def _add(self):
+        """Add a job from a pasted link (see tracker/link.py)."""
+        from . import link
+        try:
+            body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))) or b"{}")
+            url, status = str(body["url"]), body.get("status", "applied")
+            if status not in ("applied", "shortlisted"):
+                raise ValueError("status must be applied or shortlisted")
+        except (ValueError, KeyError, json.JSONDecodeError) as ex:
+            return self._send(400, json.dumps({"error": f"bad request: {ex}"}), "application/json")
+        conn = db.connect(self.db_path)
+        try:
+            out = Handler.add_link(conn, url, status) if Handler.add_link else link.add_link(conn, url, status)
+        except ValueError as ex:
+            return self._send(400, json.dumps({"error": str(ex)}), "application/json")
+        finally:
+            conn.close()
+        return self._send(200, json.dumps(out), "application/json")
 
 
 def serve(port=None, db_path=None):

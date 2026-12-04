@@ -100,8 +100,9 @@ SUBJECT_CO = [re.compile(p, re.I) for p in (
 ROLE_PATTERNS = [re.compile(p, re.I) for p in (
     r"application to (.+?) at ",
     r"\bfor (?:the|our) (.+?) (?:role|position|opening)\b",
+    r"interest in (?:the|our) (.+?) (?:role|position|opening)\b",
     r"(?:apply|applying|applied) to (?:the )?(.+?) (?:role|position|opening)\b",
-    r"application to (?:the )?(.+?)(?: - R-\d+| Position| role|$)",
+    r"application to (?:the )?(.+?)(?: - J?R-\d+| Position| role|$)",
     r"applying to [^-]+ - (.+)$",
     r"(?:applied|apply|applying) for (?:the )?(.+?) (?:role|position|opening)",
     r"application for (?:the )?(.+?)(?: - R-\d+| Position| role|$)",
@@ -130,12 +131,23 @@ def company_of(msg, known):
     team = re.sub(r"\b(hiring|recruiting|recruitment|talent|careers?|team|assessments?|acquisition|jobs)\b", "", name, flags=re.I).strip(" -|")
     if ats_sender and team and "[" not in team:  # "Acme Recruiting Team" via Ashby -> Acme
         return team
+    body = clean(msg.get("body"))[:600]
+    tenant = re.sub(r"(recruiting|recruitment|talent|careers?|jobs|hiring|hr)$", "", re.sub(r"[^a-z0-9]", "", local))
+    if ats_sender and len(tenant) > 2 and tenant not in GENERIC_DOMAINS and not re.match(r"no-?reply|notifications?|donotreply", local):
+        # Workday/iCIMS send as <company>@myworkday.com: find how the body spells it ("vandelayindustries" -> "Vandelay Industries")
+        for m in re.finditer(r"[A-Z][\w&.'-]*(?: [A-Z][\w&.'-]*){0,3}", body):
+            words_ = [w.strip(".'-") for w in m.group(0).split()]
+            for n in range(len(words_), 0, -1):
+                if re.sub(r"[^a-z0-9]", "", " ".join(words_[:n]).lower()) == tenant:
+                    return " ".join(words_[:n])
+        return tenant.capitalize()
     for p in SUBJECT_CO:
         m = p.search(subj)
         if m:
             co = re.sub(r"\s+(today|now|soon|team)$", "", m.group(1).strip(" .!"), flags=re.I)
+            if re.search(r"\b(engineer|developer|software|position|role)\b", co, re.I):
+                continue  # that's the job title, not the company
             return co.removesuffix(", Inc").removesuffix(" Inc")
-    body = clean(msg.get("body"))[:600]
     for k in sorted(known, key=len, reverse=True):
         if len(k) > 3 and re.search(rf"\b(?:at|to|with|join) {re.escape(k)}\b", body, re.I):
             return known[k]
@@ -160,7 +172,7 @@ def role_of(msg):
     return None
 
 
-def match_job(conn, company, role):
+def match_job(conn, company, role, label=None):
     """The job row an email is about, or None if this looks like a new application."""
     rows = conn.execute("SELECT id, title, status, status_at FROM jobs WHERE lower(company)=lower(?)", (company,)).fetchall()
     tracked = [r for r in rows if r["status"] != "new"]
@@ -176,6 +188,8 @@ def match_job(conn, company, role):
         return None
     if tracked:
         active = [r for r in tracked if r["status"] in db.ACTIVE]
+        if label == "applied" and not active and not any(r["title"] == "(role unknown)" for r in tracked):
+            return None  # a fresh confirmation after every earlier application ended is a new application
         return max(active or tracked, key=lambda r: r["status_at"] or "")["id"]
     return None
 
@@ -215,7 +229,7 @@ def ingest(conn, messages):
         if company:
             known.setdefault(company.lower(), company)
             role = role_of(m)
-            job = match_job(conn, company, role)
+            job = match_job(conn, company, role, label)
             if job is None and label in ("applied", "incomplete", "next_step", "assessment", "rejected"):
                 job, _ = tracked_row(conn, company, role, m["date"], notes="Found in Gmail")
         conn.execute("INSERT INTO emails VALUES (?,?,?,?,?,?,?,?,?,?)",

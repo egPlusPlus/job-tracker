@@ -213,6 +213,24 @@ class EmailChecks(TempDB):
         self.assertTrue(res["changes"])
 
 
+    def test_workday_sender_names_the_company(self):
+        m = {"sender": "vandelayindustries@myworkday.com", "sender_name": "",
+             "subject": "Regarding your application to Senior Software Engineer - Platform - JR-2026123 Senior Software Engineer - Platform (Open)",
+             "body": "Thank you for your application! If your skill set is a match, Vandelay Industries may contact you."}
+        self.assertEqual(emails.company_of(m, {}), "Vandelay Industries")  # not the job title from the subject
+        self.assertEqual(emails.role_of(m), "Senior Software Engineer - Platform")
+
+    def test_new_application_after_old_one_closed(self):
+        """A confirmation that only names the role in the body must not land on an earlier, finished application."""
+        old, _ = scrape.tracked_row(self.conn, "Initech", "Backend Engineer", "2026-10-01T00:00:00+00:00")
+        db.set_status(self.conn, old, "closed", "gmail", at="2026-11-01T00:00:00+00:00")
+        emails.ingest(self.conn, [{"message_id": "n1", "thread_id": "n1", "date": "2026-12-01T00:00:00Z", "sender": "no-reply@initech.com",
+                                   "sender_name": "", "subject": "Thank you for applying to Initech!",
+                                   "body": "Thank you for your interest in the Senior Platform Engineer role at Initech."}])
+        rows = {r["title"]: r["status"] for r in self.conn.execute("SELECT title, status FROM jobs WHERE company='Initech'")}
+        self.assertEqual(rows, {"Backend Engineer": "closed", "Senior Platform Engineer": "applied"})
+
+
 @unittest.skipUnless(os.path.exists(PRIVATE("expected_statuses.json")), "no private data folder")
 class PrivateDataChecks(TempDB):
     """Your real (redacted) emails and the statuses you expect, read from the data folder, never from the repo."""
@@ -260,6 +278,94 @@ class SeedChecks(TempDB):
         scrape.seed_applications(self.conn, path)
         scrape.seed_applications(self.conn, path)  # safe to repeat
         self.assertEqual(web.applied_history(self.conn)["globex"], (1, "2026-10-17T12:00:00+00:00"))
+
+
+PUBLIC_DNS = lambda host, port: [(None, None, None, None, ("93.184.216.34", 0))]  # noqa: E731
+
+
+class FakeWeb:
+    """Network stand-in for tracker.link: JSON APIs and HTML pages by URL substring."""
+
+    def __init__(self):
+        self.json = {
+            "boards-api.greenhouse.io/v1/boards/ghco/jobs/77": dict(gh_job(77, "Backend Engineer II", loc="New York, NY", content="<p>Go and Java.</p>"),
+                                                                     company_name="GhCo Inc", pay_input_ranges=[{"min_cents": 16000000, "max_cents": 21000000, "currency_type": "USD"}]),
+            "api.lever.co/v0/postings/levco/": lever_job("l1", "Full Stack Engineer"),
+            "posting-api/job-board/ashco": {"jobs": [ashby_job("a1", "Product Engineer")]},
+            "myworkdayjobs.com/wday/cxs/initech/External/job/Austin/Platform-Engineer_R123": {"jobPostingInfo": {
+                "title": "Platform Engineer", "location": "Austin, TX", "startDate": "2026-12-01", "jobReqId": "R123",
+                "externalUrl": "https://initech.wd5.myworkdayjobs.com/External/job/Austin/Platform-Engineer_R123",
+                "jobDescription": "<p>Pay: $140,000 - $175,000 a year. Kubernetes.</p>", "remoteType": "Hybrid"}},
+        }
+        ld = {"@context": "https://schema.org", "@type": "JobPosting", "title": "Security Engineer", "datePosted": "2026-11-30",
+              "hiringOrganization": {"@type": "Organization", "name": "Globex"}, "description": "<p>Detection and response.</p>",
+              "jobLocation": {"@type": "Place", "address": {"addressLocality": "New York", "addressRegion": "NY"}},
+              "baseSalary": {"@type": "MonetaryAmount", "currency": "USD", "value": {"minValue": 150000, "maxValue": 190000, "unitText": "YEAR"}}}
+        self.html = {"careers.globex.example/jobs/9": f'<html><script type="application/ld+json">{json.dumps(ld)}</script></html>',
+                     "jobs.lever.co/levco/": "<title>LevCo - Full Stack Engineer</title>",
+                     "jobs.ashbyhq.com/ashco/a1": '<script type="application/ld+json">{"@type":"JobPosting","title":"Product Engineer","hiringOrganization":{"name":"AshCo"}}</script>'}
+
+    def get(self, url):
+        return next((copy.deepcopy(v) for k, v in self.json.items() if k in url), None)
+
+    def get_text(self, url):
+        return next((v for k, v in self.html.items() if k in url), None)
+
+
+class LinkChecks(TempDB):
+    def setUp(self):
+        super().setUp()
+        scrape.run(self.conn, ROWS, get=FakeBoards(), workers=1)
+        self.web = FakeWeb()
+
+    def add(self, url, status="applied"):
+        from tracker import link
+        return link.add_link(self.conn, url, status, get=self.web.get, get_text=self.web.get_text, resolve=PUBLIC_DNS)
+
+    def test_greenhouse_link_fills_details(self):
+        r = self.add("https://job-boards.greenhouse.io/ghco/jobs/77")
+        self.assertEqual((r["company"], r["title"], r["location"], r["pay_min"], r["pay_max"], r["status"]),
+                         ("GhCo", "Backend Engineer II", "New York, NY", 160000, 210000, "applied"))  # the tracker's spelling of the company
+        self.assertEqual(web.applied_history(self.conn)["ghco"][0], 1)
+
+    def test_known_job_is_updated_not_duplicated(self):
+        n = self.conn.execute("SELECT COUNT(*) FROM jobs").fetchone()[0]
+        r = self.add("https://jobs.lever.co/levco/l1", "shortlisted")
+        self.assertTrue(r["existed"])
+        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM jobs").fetchone()[0], n)
+        self.assertEqual((r["company"], r["status"], r["pay_max"]), ("LevCo", "shortlisted", 140000))
+
+    def test_ashby_workday_and_career_page(self):
+        self.assertEqual(self.add("https://jobs.ashbyhq.com/AshCo/a1")["company"], "AshCo")
+        w = self.add("https://initech.wd5.myworkdayjobs.com/en-US/External/job/Austin/Platform-Engineer_R123")
+        self.assertEqual((w["company"], w["title"], w["location"], w["pay_max"]), ("Initech", "Platform Engineer", "Austin, TX", 175000))
+        g = self.add("https://careers.globex.example/jobs/9")
+        self.assertEqual((g["company"], g["title"], g["location"], g["pay_min"], g["posted_at"][:10]),
+                         ("Globex", "Security Engineer", "New York, NY", 150000, "2026-11-30"))
+
+    def test_merges_email_only_application(self):
+        """An application known only from email takes on the posting's details and keeps its history."""
+        jid, _ = scrape.tracked_row(self.conn, "Globex", "Security Engineer", "2026-11-20T00:00:00+00:00")
+        db.set_status(self.conn, jid, "next_step", "gmail", at="2026-11-29T00:00:00+00:00", next_action="Schedule the call")
+        r = self.add("https://careers.globex.example/jobs/9")
+        self.assertTrue(r["merged"])
+        self.assertEqual(r["status"], "next_step")  # a later step is never undone
+        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM jobs WHERE ats='tracked'").fetchone()[0], 0)
+        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM status_log WHERE job=?", (r["id"],)).fetchone()[0], 1)
+
+    def test_refuses_linkedin_and_local_addresses(self):
+        from tracker import link
+        with self.assertRaises(ValueError):
+            self.add("https://www.linkedin.com/jobs/view/123")
+        with self.assertRaises(ValueError):
+            link.add_link(self.conn, "http://router.lan/x", get=self.web.get, get_text=self.web.get_text,
+                          resolve=lambda h, p: [(None, None, None, None, ("192.168.1.1", 0))])
+        with self.assertRaises(ValueError):
+            self.add("file:///etc/passwd")
+
+    def test_unreadable_posting_still_saved(self):
+        r = self.add("https://careers.unknown.example/job/5")
+        self.assertEqual((r["details"], r["title"], r["status"]), (False, "(role unknown)", "applied"))
 
 
 class RepoChecks(unittest.TestCase):
@@ -348,6 +454,18 @@ class WebChecks(TempDB):
         self.assertNotIn("Product Engineer", body)              # another company's job
         self.assertIn("Your applications", body)
         self.assertIn("No matching open positions", self.req("/?company=Nobody%20Inc")[1])
+
+    def test_add_endpoint(self):
+        web.Handler.add_link = lambda conn, url, status: {"id": 1, "company": "GhCo", "url": url, "status": status}
+        try:
+            body = json.dumps({"url": "https://x.example/1", "status": "applied"}).encode()
+            self.assertEqual(self.req("/api/add", body, {"Content-Type": "application/json"})[0], 403)  # needs the page's header
+            code, out = self.req("/api/add", body, {"Content-Type": "application/json", "X-Tracker": "1"})
+            self.assertEqual((code, json.loads(out)["company"]), (200, "GhCo"))
+            self.assertEqual(self.req("/api/add", json.dumps({"url": "x", "status": "offer"}).encode(), {"X-Tracker": "1"})[0], 400)
+        finally:
+            web.Handler.add_link = None
+        self.assertIn('id="add-url"', self.req("/?tab=apply")[1])
 
     def test_rejects_foreign_host_header(self):
         self.assertEqual(self.req("/", headers={"Host": "evil.example:8765"})[0], 403)
